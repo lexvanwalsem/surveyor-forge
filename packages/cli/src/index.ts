@@ -88,7 +88,7 @@ function usage(): string {
     '  generate <file.json> [--target ts|mcp|openapi|python] [--out <dir>] [--standalone] [--overrides <file>] [--name <service>] [--force]',
     '  verify <file.json> [--base-url <url>] [--env <file>] [--local-session] [--endpoint <filter>] [--allow-mutations] [--json]',
     '  diff <old.json> <new.json> [--out <file.md>] [--json] [--fail-on-breaking]',
-    '  ui <file.json> [--port <port>] [--host 127.0.0.1]',
+    '  ui [file.json] [--port <port>] [--host 127.0.0.1]',
     '  targets',
     '',
   ].join('\n');
@@ -334,12 +334,10 @@ export async function runCli(argv: string[]): Promise<number> {
       },
     });
     const filePath = positionals[0];
-    if (!filePath) {
-      process.stderr.write('Error: missing <file.json> path.\n');
-      return 1;
-    }
-    const { blueprint, rawRecording } = loadBlueprintOrRecording(filePath, { serviceName: values.name, overridesPath: values.overrides });
-    const server = createUiServer(blueprint, { rawRecording });
+    const loaded = filePath
+      ? loadBlueprintOrRecording(filePath, { serviceName: values.name, overridesPath: values.overrides })
+      : { blueprint: null, rawRecording: undefined };
+    const server = createUiServer(loaded.blueprint, { rawRecording: loaded.rawRecording, registry });
     const port = Number(values.port ?? 4177);
     const host = values.host ?? '127.0.0.1';
     await new Promise<void>((res) => server.listen(port, host, () => res()));

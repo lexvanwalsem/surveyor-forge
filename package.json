@@ -8,6 +8,9 @@
   "engines": {
     "node": ">=20"
   },
+  "bin": {
+    "surveyor-forge": "./packages/cli/dist/src/bin.js"
+  },
   "workspaces": [
     "packages/*"
   ],

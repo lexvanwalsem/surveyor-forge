@@ -1,41 +1,66 @@
 import { createServer, type Server } from 'node:http';
-import { buildBlueprint, type Blueprint, type BlueprintOverrides } from '@surveyor-forge/core';
+import { buildBlueprint, type Blueprint, type BlueprintOverrides, type TargetRegistry } from '@surveyor-forge/core';
+import { verifyBlueprint } from './verify.js';
 
-function renderUiHtml(serviceName: string): string {
+const FAVICON_SVG = encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3fd69c"/><stop offset="1" stop-color="#1b8a56"/></linearGradient></defs><path d="M14.5 2.5 C23 2 30 8.5 29 17 C28 25 20 30 12.5 28 C5.5 26 2 19.5 3.5 12.5 C5 6 9 3 14.5 2.5Z" fill="none" stroke="url(#g)" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/><path d="M17 8.5 L18 11 L20.5 12 L18 13 L17 15.5 L16 13 L13.5 12 L16 11 Z" fill="#f59e0b"/><path d="M10.5 17 H23 V19 C23 20.2 21.8 20.9 20.2 21.2 L20.8 23.2 H22.5 V25 H12.5 V23.2 H14.2 L14.8 21.2 C12.5 20.9 10.6 19.4 9.5 17.6 Z" fill="#f59e0b"/></svg>`,
+);
+
+function renderUiHtml(): string {
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Surveyor Forge — ${serviceName}</title>
+<title>Surveyor Forge Studio</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${FAVICON_SVG}">
 <style>
-  :root { color-scheme: light dark; --bg: #0f1115; --card: #171a21; --line: #2a2f3a; --text: #eef1f6; --muted: #98a2b3; --accent: #22c55e; --warn: #f59e0b; }
-  @media (prefers-color-scheme: light) { :root { --bg: #f6f8fa; --card: #ffffff; --line: #d8dee4; --text: #111827; --muted: #57606a; --accent: #15803d; --warn: #b45309; } }
+  :root { color-scheme: light dark; --bg: #0f1115; --card: #171a21; --line: #2a2f3a; --text: #eef1f6; --muted: #98a2b3; --accent: #22c55e; --accent-weak: rgba(34,197,94,.12); --warn: #f59e0b; --err: #ef4444; }
+  @media (prefers-color-scheme: light) { :root { --bg: #f6f8fa; --card: #ffffff; --line: #d8dee4; --text: #111827; --muted: #57606a; --accent: #15803d; --accent-weak: rgba(21,128,61,.09); --warn: #b45309; --err: #b91c1c; } }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.5 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
-  header { padding: 16px 24px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 16px; background: var(--card); }
-  header h1 { margin: 0; font-size: 18px; }
+  header { padding: 14px 24px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 12px; background: var(--card); }
+  header h1 { margin: 0; font-size: 17px; }
+  header .spacer { flex: 1; }
+  .brand { display: flex; align-items: center; gap: 10px; }
   .pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
-  .pill.high { border-color: var(--accent); color: var(--accent); }
-  .pill.heuristic, .pill.warn { border-color: var(--warn); color: var(--warn); }
-  nav { display: flex; gap: 8px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--card); flex-wrap: wrap; }
+  .pill.high, .pill.pass { border-color: var(--accent); color: var(--accent); }
+  .pill.heuristic, .pill.warn, .pill.skipped { border-color: var(--warn); color: var(--warn); }
+  .pill.fail { border-color: var(--err); color: var(--err); }
+  nav { display: flex; gap: 6px; padding: 10px 24px; border-bottom: 1px solid var(--line); background: var(--card); flex-wrap: wrap; }
   nav button { background: transparent; color: var(--muted); border: 1px solid transparent; padding: 6px 12px; border-radius: 8px; cursor: pointer; font: inherit; }
-  nav button.active { color: var(--text); border-color: var(--line); background: var(--bg); }
-  main { max-width: 1100px; margin: 0 auto; padding: 24px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  nav button.active { color: var(--text); border-color: var(--line); background: var(--bg); font-weight: 600; }
+  nav button:disabled { opacity: .45; cursor: not-allowed; }
+  main { max-width: 1120px; margin: 0 auto; padding: 24px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  .dropzone { border: 2px dashed var(--line); border-radius: 14px; padding: 48px 24px; text-align: center; background: var(--card); transition: border-color .15s, background .15s; cursor: pointer; }
+  .dropzone.drag { border-color: var(--accent); background: var(--accent-weak); }
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow: auto; max-height: 460px; white-space: pre; }
   textarea { width: 100%; min-height: 260px; font: 12.5px/1.4 ui-monospace, monospace; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
-  .actions { display: flex; gap: 10px; margin-top: 12px; }
+  input[type="text"], select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font: inherit; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .actions { display: flex; gap: 10px; margin-top: 12px; align-items: center; flex-wrap: wrap; }
   button.primary { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; font-weight: 600; }
-  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+  .file-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
   .muted { color: var(--muted); }
+  .err { color: var(--err); }
 </style>
 </head>
 <body>
 <header>
-  <h1 id="title">Surveyor Forge</h1>
-  <span class="pill" id="meta"></span>
+  <div class="brand">
+    <img src="data:image/svg+xml,${FAVICON_SVG}" width="28" height="28" alt="Surveyor Forge">
+    <h1 id="title">Surveyor Forge Studio</h1>
+  </div>
+  <span class="pill" id="meta">No recording loaded</span>
+  <span class="spacer"></span>
+  <label class="ghost" style="cursor:pointer;">
+    Load JSON
+    <input id="fileInput" type="file" accept=".json,application/json" hidden>
+  </label>
 </header>
 <nav id="tabs">
   <button data-tab="overview" class="active">Overview</button>
@@ -44,17 +69,30 @@ function renderUiHtml(serviceName: string): string {
   <button data-tab="flows">Flows</button>
   <button data-tab="warnings">Warnings</button>
   <button data-tab="overrides">Overrides</button>
+  <button data-tab="generate">Generate</button>
+  <button data-tab="verify">Verify</button>
 </nav>
 <main id="content"></main>
 <script>
 let blueprint = null;
 let tab = 'overview';
 let overridesText = '';
+let genTarget = 'ts';
+let genStandalone = true;
+let genFiles = [];
+let genSelected = 0;
+let verifyReport = null;
+let verifyBaseUrl = '';
+let verifyLocalSession = false;
+let verifyAllowMutations = false;
+let loadError = '';
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
   if (attrs) for (const [k, v] of Object.entries(attrs)) {
     if (k === 'class') node.className = v;
+    else if (k === 'checked') node.checked = Boolean(v);
+    else if (k === 'disabled') node.disabled = Boolean(v);
     else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
     else node.setAttribute(k, String(v));
   }
@@ -62,12 +100,85 @@ function el(tag, attrs, ...children) {
   return node;
 }
 
+function setBlueprint(bp) {
+  blueprint = bp;
+  verifyBaseUrl = bp && bp.hosts && bp.hosts[0] ? bp.hosts[0].baseUrl : '';
+  verifyLocalSession = Boolean(bp && bp.localSession && Object.keys(bp.localSession).length > 0);
+  genFiles = [];
+  genSelected = 0;
+  verifyReport = null;
+  if (bp) {
+    overridesText = JSON.stringify({
+      serviceName: bp.serviceName,
+      baseUrls: Object.fromEntries(bp.hosts.map((h) => [h.host, h.baseUrl])),
+      ignoreEndpoints: [],
+      endpoints: {},
+    }, null, 2);
+  }
+  render();
+}
+
+async function uploadJsonText(text) {
+  loadError = '';
+  try {
+    const parsed = JSON.parse(text);
+    const res = await fetch('/api/load', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(parsed) });
+    if (!res.ok) throw new Error((await res.json()).error || 'Failed to load JSON');
+    setBlueprint(await res.json());
+  } catch (err) {
+    loadError = err.message;
+    render();
+  }
+}
+
+document.getElementById('fileInput').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  await uploadJsonText(await file.text());
+  e.target.value = '';
+});
+
+function renderDropScreen(main) {
+  const zone = el('div', {
+    class: 'dropzone',
+    onclick: () => document.getElementById('fileInput').click(),
+    ondragover: (e) => { e.preventDefault(); zone.classList.add('drag'); },
+    ondragleave: () => zone.classList.remove('drag'),
+    ondrop: async (e) => {
+      e.preventDefault();
+      zone.classList.remove('drag');
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) await uploadJsonText(await file.text());
+    },
+  },
+    el('h2', null, 'Drop a Surveyor JSON export or Blueprint here'),
+    el('p', { class: 'muted' }, 'Export a recording from the Surveyor Chrome extension (or choose blueprint.json) to inspect auth recipes, endpoints, flows, preview generated SDK/MCP/OpenAPI/Python code, and verify live endpoints.'),
+    el('div', { class: 'actions', style: 'justify-content:center; margin-top:16px;' },
+      el('span', { class: 'primary' }, 'Choose JSON file'),
+    ),
+    loadError ? el('p', { class: 'err', style: 'margin-top:14px;' }, loadError) : null
+  );
+  main.append(zone);
+}
+
 function render() {
-  if (!blueprint) return;
-  document.getElementById('title').textContent = 'Surveyor Forge — ' + blueprint.serviceName;
-  document.getElementById('meta').textContent = blueprint.source.totalEndpoints + ' endpoints · ' + blueprint.auth.strategy;
+  document.querySelectorAll('#tabs button').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tab);
+    btn.disabled = !blueprint && btn.dataset.tab !== 'overview';
+  });
+
   const main = document.getElementById('content');
   main.replaceChildren();
+
+  if (!blueprint) {
+    document.getElementById('title').textContent = 'Surveyor Forge Studio';
+    document.getElementById('meta').textContent = 'No recording loaded';
+    renderDropScreen(main);
+    return;
+  }
+
+  document.getElementById('title').textContent = 'Surveyor Forge — ' + blueprint.serviceName;
+  document.getElementById('meta').textContent = blueprint.source.totalEndpoints + ' endpoints · ' + blueprint.auth.strategy;
 
   if (tab === 'overview') {
     main.append(
@@ -165,62 +276,188 @@ function render() {
         status
       )
     ));
+  } else if (tab === 'generate') {
+    const select = el('select', { onchange: (e) => { genTarget = e.target.value; } },
+      el('option', { value: 'ts', ...(genTarget === 'ts' ? { selected: 'selected' } : {}) }, 'TypeScript SDK (ts)'),
+      el('option', { value: 'mcp', ...(genTarget === 'mcp' ? { selected: 'selected' } : {}) }, 'MCP Server (mcp)'),
+      el('option', { value: 'openapi', ...(genTarget === 'openapi' ? { selected: 'selected' } : {}) }, 'OpenAPI 3.1 (openapi)'),
+      el('option', { value: 'python', ...(genTarget === 'python' ? { selected: 'selected' } : {}) }, 'Python SDK (python)'),
+    );
+    const standaloneCb = el('input', { type: 'checkbox', checked: genStandalone, onchange: (e) => { genStandalone = e.target.checked; } });
+    const status = el('span', { class: 'muted' });
+    const cliCmd = 'surveyor-forge generate blueprint.json --target ' + genTarget + (genStandalone && (genTarget === 'ts' || genTarget === 'mcp') ? ' --standalone' : '') + ' --out ./out-' + genTarget;
+    const card = el('div', { class: 'card' },
+      el('h2', null, 'Generate Code Preview'),
+      el('div', { class: 'row' },
+        select,
+        el('label', { class: 'row', style: 'gap:6px;' }, standaloneCb, 'Standalone (zero deps)'),
+        el('button', { class: 'primary', onclick: async () => {
+          status.textContent = 'Generating...';
+          const res = await fetch('/api/generate', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ target: genTarget, standalone: genStandalone }),
+          });
+          if (!res.ok) { status.textContent = 'Error generating'; return; }
+          const data = await res.json();
+          genFiles = data.files || [];
+          genSelected = 0;
+          render();
+        } }, 'Preview files'),
+        status
+      ),
+      el('p', { class: 'muted' }, 'CLI equivalent: ', el('code', null, cliCmd)),
+    );
+    if (genFiles.length > 0) {
+      const current = genFiles[genSelected] || genFiles[0];
+      card.append(
+        el('div', { class: 'file-list' },
+          genFiles.map((f, idx) => el('button', {
+            class: idx === genSelected ? 'primary' : 'ghost',
+            onclick: () => { genSelected = idx; render(); },
+          }, f.path))
+        ),
+        el('div', { class: 'actions', style: 'margin-bottom:8px;' },
+          el('code', null, current.path),
+          el('button', { class: 'ghost', onclick: async (e) => {
+            await navigator.clipboard.writeText(current.content);
+            e.target.textContent = 'Copied';
+            setTimeout(() => { e.target.textContent = 'Copy file'; }, 1200);
+          } }, 'Copy file'),
+        ),
+        el('pre', null, current.content),
+      );
+    }
+    main.append(card);
+  } else if (tab === 'verify') {
+    const urlInput = el('input', { type: 'text', value: verifyBaseUrl, style: 'min-width:280px;', oninput: (e) => { verifyBaseUrl = e.target.value; } });
+    const sessionCb = el('input', { type: 'checkbox', checked: verifyLocalSession, onchange: (e) => { verifyLocalSession = e.target.checked; } });
+    const mutCb = el('input', { type: 'checkbox', checked: verifyAllowMutations, onchange: (e) => { verifyAllowMutations = e.target.checked; } });
+    const status = el('span', { class: 'muted' });
+    const card = el('div', { class: 'card' },
+      el('h2', null, 'Live Endpoint Verification'),
+      el('div', { class: 'row' },
+        urlInput,
+        el('label', { class: 'row', style: 'gap:6px;' }, sessionCb, 'Use localSession'),
+        el('label', { class: 'row', style: 'gap:6px;' }, mutCb, 'Allow mutations'),
+        el('button', { class: 'primary', onclick: async () => {
+          status.textContent = 'Running...';
+          const res = await fetch('/api/verify', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ baseUrl: verifyBaseUrl, useLocalSession: verifyLocalSession, allowMutations: verifyAllowMutations }),
+          });
+          if (!res.ok) { status.textContent = 'Error running verify'; return; }
+          verifyReport = await res.json();
+          render();
+        } }, 'Run verification'),
+        status
+      ),
+    );
+    if (verifyReport) {
+      card.append(
+        el('p', null, 'Passed: ' + verifyReport.passed + ' · Failed: ' + verifyReport.failed + ' · Skipped: ' + verifyReport.skipped),
+        el('table', null,
+          el('thead', null, el('tr', null, el('th', null, 'Status'), el('th', null, 'Method'), el('th', null, 'Path'), el('th', null, 'Detail'))),
+          el('tbody', null, verifyReport.results.map((r) => el('tr', null,
+            el('td', null, el('span', { class: 'pill ' + r.status }, r.status.toUpperCase())),
+            el('td', null, el('code', null, r.method)),
+            el('td', null, el('code', null, r.path)),
+            el('td', null, (r.httpStatus ? 'HTTP ' + r.httpStatus + ' (' + (r.durationMs || 0) + ' ms)' : (r.reason || '')),
+              r.schemaIssues && r.schemaIssues.length ? el('div', { class: 'muted' }, r.schemaIssues.join('; ')) : null
+            )
+          )))
+        )
+      );
+    }
+    main.append(card);
   }
 }
 
 document.querySelectorAll('#tabs button').forEach((btn) => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('#tabs button').forEach((b) => b.classList.remove('active'));
-    btn.classList.add('active');
+    if (btn.disabled) return;
     tab = btn.dataset.tab;
     render();
   });
 });
 
-fetch('/api/blueprint').then((r) => r.json()).then((bp) => {
-  blueprint = bp;
-  overridesText = JSON.stringify({
-    serviceName: bp.serviceName,
-    baseUrls: Object.fromEntries(bp.hosts.map((h) => [h.host, h.baseUrl])),
-    ignoreEndpoints: [],
-    endpoints: {},
-  }, null, 2);
-  render();
-});
+fetch('/api/blueprint').then((r) => r.ok ? r.json() : null).then((bp) => setBlueprint(bp));
 </script>
 </body>
 </html>`;
 }
 
-export function createUiServer(initialBlueprint: Blueprint, options: { rawRecording?: unknown } = {}): Server {
-  let current = initialBlueprint;
+function readBody(req: import('node:http').IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => resolve(body));
+    req.on('error', reject);
+  });
+}
+
+export function createUiServer(
+  initialBlueprint: Blueprint | null = null,
+  options: { rawRecording?: unknown; registry?: TargetRegistry } = {},
+): Server {
+  let current: Blueprint | null = initialBlueprint;
+  let rawRecording: unknown = options.rawRecording;
 
   return createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
 
     if (req.method === 'GET' && url.pathname === '/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(renderUiHtml(current.serviceName));
+      res.end(renderUiHtml());
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/health') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, serviceName: current.serviceName }));
+      res.end(JSON.stringify({ ok: true, serviceName: current?.serviceName ?? null }));
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/blueprint') {
+      if (!current) {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(current));
       return;
     }
+    if (req.method === 'POST' && url.pathname === '/api/load') {
+      void readBody(req).then((body) => {
+        try {
+          const parsed = JSON.parse(body || '{}') as Record<string, unknown>;
+          if (parsed.blueprintVersion === 1) {
+            current = parsed as unknown as Blueprint;
+            rawRecording = undefined;
+          } else {
+            rawRecording = parsed;
+            current = buildBlueprint(parsed);
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(current));
+        } catch (err) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+        }
+      });
+      return;
+    }
     if (req.method === 'POST' && url.pathname === '/api/preview') {
-      let body = '';
-      req.on('data', (chunk) => { body += chunk; });
-      req.on('end', () => {
+      void readBody(req).then((body) => {
+        if (!current) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'No blueprint loaded' }));
+          return;
+        }
         try {
           const overrides = JSON.parse(body || '{}') as BlueprintOverrides;
-          if (options.rawRecording) {
-            current = buildBlueprint(options.rawRecording, { overrides });
+          if (rawRecording) {
+            current = buildBlueprint(rawRecording, { overrides });
           } else {
             const next: Blueprint = structuredClone(current);
             if (overrides.serviceName) next.serviceName = overrides.serviceName;
@@ -236,6 +473,60 @@ export function createUiServer(initialBlueprint: Blueprint, options: { rawRecord
           }
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify(current));
+        } catch (err) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+        }
+      });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/generate') {
+      void readBody(req).then((body) => {
+        if (!current || !options.registry) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: !current ? 'No blueprint loaded' : 'No target registry configured' }));
+          return;
+        }
+        try {
+          const reqData = JSON.parse(body || '{}') as { target?: string; standalone?: boolean };
+          const target = options.registry.get(reqData.target ?? 'ts');
+          if (!target) {
+            res.writeHead(400, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: `Unknown target "${reqData.target}"` }));
+            return;
+          }
+          const files = target.generate(current, { standalone: Boolean(reqData.standalone) });
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ files }));
+        } catch (err) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+        }
+      });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/verify') {
+      void readBody(req).then(async (body) => {
+        if (!current) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'No blueprint loaded' }));
+          return;
+        }
+        try {
+          const reqData = JSON.parse(body || '{}') as {
+            baseUrl?: string;
+            useLocalSession?: boolean;
+            allowMutations?: boolean;
+            env?: Record<string, string>;
+          };
+          const report = await verifyBlueprint(current, {
+            baseUrl: reqData.baseUrl,
+            useLocalSession: reqData.useLocalSession,
+            allowMutations: reqData.allowMutations,
+            env: reqData.env,
+          });
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(report));
         } catch (err) {
           res.writeHead(400, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));

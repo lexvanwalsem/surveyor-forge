@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildBlueprint } from '@surveyor-forge/core';
-import { createUiServer, verifyBlueprint } from '../src/index.js';
+import { createDefaultRegistry, createUiServer, verifyBlueprint } from '../src/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -134,22 +134,50 @@ test('verifyBlueprint tests live endpoints with localSession, mutation safety, a
   }
 });
 
-test('createUiServer serves HTML, blueprint JSON, health check, and live overrides preview', async () => {
+test('createUiServer supports empty start, drag-drop /api/load, /api/preview, /api/generate, and /api/verify', async () => {
   const raw = JSON.parse(readFileSync(fixturePath, 'utf8'));
-  const bp = buildBlueprint(raw, { serviceName: 'helpdesk' });
-  const server = createUiServer(bp, { rawRecording: raw });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  const { port } = server.address() as { port: number };
+  raw.localSession = {
+    'helpdesk.example.com': {
+      authorization: 'Bearer studio-tok',
+      cookies: { csrftoken: 'studio-csrf' },
+      tokenHeaders: { 'x-csrf-token': 'studio-csrf' },
+    },
+  };
+  const uiServer = createUiServer(null, { registry: createDefaultRegistry() });
+  const mockApi = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (req.method === 'GET' && url.pathname === '/api/tenants/12/tickets') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ items: [{ id: 1, subject: 'Studio test', status: 'open' }], total: 1 }));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/tenants/12/tickets/1001') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 1001, subject: 'Studio detail', status: 'open' }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+
+  await new Promise<void>((r) => uiServer.listen(0, '127.0.0.1', () => r()));
+  await new Promise<void>((r) => mockApi.listen(0, '127.0.0.1', () => r()));
+  const { port } = uiServer.address() as { port: number };
+  const apiPort = (mockApi.address() as { port: number }).port;
 
   try {
     const html = await fetch(`http://127.0.0.1:${port}/`).then((r) => r.text());
-    assert.match(html, /Surveyor Forge/);
+    assert.match(html, /Surveyor Forge Studio/);
 
-    const health = await fetch(`http://127.0.0.1:${port}/api/health`).then((r) => r.json()) as { ok: boolean };
-    assert.equal(health.ok, true);
+    const empty = await fetch(`http://127.0.0.1:${port}/api/blueprint`);
+    assert.equal(empty.status, 204);
 
-    const fetched = await fetch(`http://127.0.0.1:${port}/api/blueprint`).then((r) => r.json()) as { serviceName: string };
-    assert.equal(fetched.serviceName, 'helpdesk');
+    const loaded = await fetch(`http://127.0.0.1:${port}/api/load`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(raw),
+    }).then((r) => r.json()) as { serviceName: string };
+    assert.equal(loaded.serviceName, 'helpdesk');
 
     const preview = await fetch(`http://127.0.0.1:${port}/api/preview`, {
       method: 'POST',
@@ -157,7 +185,23 @@ test('createUiServer serves HTML, blueprint JSON, health check, and live overrid
       body: JSON.stringify({ serviceName: 'renamedDesk' }),
     }).then((r) => r.json()) as { serviceName: string };
     assert.equal(preview.serviceName, 'renamedDesk');
+
+    const gen = await fetch(`http://127.0.0.1:${port}/api/generate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ target: 'mcp', standalone: true }),
+    }).then((r) => r.json()) as { files: Array<{ path: string }> };
+    assert.ok(gen.files.some((f) => f.path === 'generated/server.ts'));
+
+    const verified = await fetch(`http://127.0.0.1:${port}/api/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseUrl: `http://127.0.0.1:${apiPort}`, useLocalSession: true }),
+    }).then((r) => r.json()) as { passed: number; failed: number };
+    assert.equal(verified.passed, 2);
+    assert.equal(verified.failed, 0);
   } finally {
-    server.close();
+    uiServer.close();
+    mockApi.close();
   }
 });
