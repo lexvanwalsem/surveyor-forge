@@ -1,0 +1,235 @@
+{
+  "schemaVersion": 1,
+  "surveyorVersion": "0.15.0",
+  "exportedAt": "2026-12-28T09:00:00.000Z",
+  "started": "2026-12-28T08:55:00.000Z",
+  "steps": [
+    { "label": "Login and close ticket", "at": "2026-12-28T08:55:01.000Z" }
+  ],
+  "navs": [],
+  "endpoints": {
+    "POST helpdesk.example.com/api/auth/login": {
+      "key": "POST helpdesk.example.com/api/auth/login",
+      "method": "POST",
+      "host": "helpdesk.example.com",
+      "path": "/api/auth/login",
+      "type": "Fetch",
+      "count": 2,
+      "statuses": { "200": 2 },
+      "timeSum": 240,
+      "timeMax": 140,
+      "query": {},
+      "reqTypes": { "application/json": 2 },
+      "resTypes": { "application/json": 2 },
+      "reqHeaders": { "content-type": 2, "x-tenant-region": 2 },
+      "customHeaders": { "x-tenant-region": { "eu-west": 2 } },
+      "setCookies": { "csrftoken": 2 },
+      "req": {
+        "n": 2,
+        "types": { "object": 2 },
+        "examples": [],
+        "items": null,
+        "children": {
+          "email": { "n": 2, "types": { "string": 2 }, "examples": ["agent@helpdesk.example.com"], "children": {}, "items": null },
+          "password": { "n": 2, "types": { "string": 2 }, "examples": ["***"], "children": {}, "items": null }
+        }
+      },
+      "res": {
+        "n": 2,
+        "types": { "object": 2 },
+        "examples": [],
+        "items": null,
+        "children": {
+          "access_token": { "n": 2, "types": { "string": 2 }, "examples": ["eyJhbGciOi..."], "children": {}, "items": null },
+          "user": {
+            "n": 2,
+            "types": { "object": 2 },
+            "examples": [],
+            "items": null,
+            "children": {
+              "id": { "n": 2, "types": { "number": 2 }, "examples": ["42"], "children": {}, "items": null },
+              "name": { "n": 2, "types": { "string": 2 }, "examples": ["Fleur Meijer"], "children": {}, "items": null }
+            }
+          }
+        }
+      },
+      "samples": [
+        {
+          "at": "2026-12-28T08:55:02.000Z",
+          "url": "https://helpdesk.example.com/api/auth/login",
+          "status": 200,
+          "timeMs": 120,
+          "req": { "email": "agent@helpdesk.example.com", "password": "***" },
+          "res": { "access_token": "eyJhbGciOi...", "user": { "id": 42, "name": "Fleur Meijer" } }
+        }
+      ]
+    },
+    "GET helpdesk.example.com/api/tenants/{id}/tickets": {
+      "key": "GET helpdesk.example.com/api/tenants/{id}/tickets",
+      "method": "GET",
+      "host": "helpdesk.example.com",
+      "path": "/api/tenants/{id}/tickets",
+      "type": "Fetch",
+      "count": 3,
+      "statuses": { "200": 3 },
+      "timeSum": 180,
+      "timeMax": 80,
+      "query": { "page": 3, "limit": 3, "status": 2 },
+      "queryExamples": { "page": ["1", "2"], "limit": ["2", "2"], "status": ["open"] },
+      "reqTypes": {},
+      "resTypes": { "application/json": 3 },
+      "reqHeaders": { "authorization": 3, "x-csrf-token": 3, "x-tenant-region": 3 },
+      "customHeaders": { "x-tenant-region": { "eu-west": 3 } },
+      "safeHeaders": {
+        "response x-total-count": { "3": 3 },
+        "response x-ratelimit-limit": { "120": 3 },
+        "response x-ratelimit-remaining": { "117": 3 },
+        "response server": { "envoy": 3 }
+      },
+      "auth": { "Bearer (JWT)": 3 },
+      "cookies": { "csrftoken": 3 },
+      "req": null,
+      "res": {
+        "n": 3,
+        "types": { "object": 3 },
+        "examples": [],
+        "items": null,
+        "children": {
+          "items": {
+            "n": 3,
+            "types": { "array": 3 },
+            "examples": [],
+            "children": {},
+            "items": {
+              "n": 4,
+              "types": { "object": 4 },
+              "examples": [],
+              "items": null,
+              "children": {
+                "id": { "n": 4, "types": { "number": 4 }, "examples": ["1001", "1002"], "children": {}, "items": null },
+                "subject": { "n": 4, "types": { "string": 4 }, "examples": ["Order delayed"], "children": {}, "items": null },
+                "status": { "n": 4, "types": { "string": 4 }, "examples": ["open"], "children": {}, "items": null }
+              }
+            }
+          },
+          "total": { "n": 3, "types": { "number": 3 }, "examples": ["3"], "children": {}, "items": null }
+        }
+      },
+      "samples": [
+        {
+          "at": "2026-12-28T08:55:03.000Z",
+          "url": "https://helpdesk.example.com/api/tenants/12/tickets?page=1&limit=2&status=open",
+          "status": 200,
+          "timeMs": 60,
+          "res": { "items": [{ "id": 1001, "subject": "Order delayed", "status": "open" }], "total": 3 }
+        }
+      ]
+    },
+    "GET helpdesk.example.com/api/tenants/{id}/tickets/{id}": {
+      "key": "GET helpdesk.example.com/api/tenants/{id}/tickets/{id}",
+      "method": "GET",
+      "host": "helpdesk.example.com",
+      "path": "/api/tenants/{id}/tickets/{id}",
+      "type": "Fetch",
+      "count": 2,
+      "statuses": { "200": 2 },
+      "timeSum": 90,
+      "timeMax": 50,
+      "query": {},
+      "reqHeaders": { "authorization": 2, "x-csrf-token": 2, "x-tenant-region": 2 },
+      "customHeaders": { "x-tenant-region": { "eu-west": 2 } },
+      "auth": { "Bearer (JWT)": 2 },
+      "cookies": { "csrftoken": 2 },
+      "req": null,
+      "res": {
+        "n": 2,
+        "types": { "object": 2 },
+        "examples": [],
+        "items": null,
+        "children": {
+          "id": { "n": 2, "types": { "number": 2 }, "examples": ["1001"], "children": {}, "items": null },
+          "subject": { "n": 2, "types": { "string": 2 }, "examples": ["Order delayed"], "children": {}, "items": null },
+          "status": { "n": 2, "types": { "string": 2 }, "examples": ["open"], "children": {}, "items": null }
+        }
+      },
+      "samples": [
+        {
+          "at": "2026-12-28T08:55:04.000Z",
+          "url": "https://helpdesk.example.com/api/tenants/12/tickets/1001",
+          "status": 200,
+          "timeMs": 45,
+          "res": { "id": 1001, "subject": "Order delayed", "status": "open" }
+        }
+      ]
+    },
+    "POST helpdesk.example.com/api/tenants/{id}/tickets/{id}/close": {
+      "key": "POST helpdesk.example.com/api/tenants/{id}/tickets/{id}/close",
+      "method": "POST",
+      "host": "helpdesk.example.com",
+      "path": "/api/tenants/{id}/tickets/{id}/close",
+      "type": "Fetch",
+      "count": 2,
+      "statuses": { "200": 2 },
+      "timeSum": 130,
+      "timeMax": 70,
+      "query": {},
+      "reqTypes": { "application/json": 2 },
+      "resTypes": { "application/json": 2 },
+      "reqHeaders": { "authorization": 2, "x-csrf-token": 2, "x-tenant-region": 2 },
+      "customHeaders": { "x-tenant-region": { "eu-west": 2 } },
+      "auth": { "Bearer (JWT)": 2 },
+      "cookies": { "csrftoken": 2 },
+      "req": {
+        "n": 2,
+        "types": { "object": 2 },
+        "examples": [],
+        "items": null,
+        "children": {
+          "reason": { "n": 1, "types": { "string": 1 }, "examples": ["resolved"], "children": {}, "items": null }
+        }
+      },
+      "res": {
+        "n": 2,
+        "types": { "object": 2 },
+        "examples": [],
+        "items": null,
+        "children": {
+          "id": { "n": 2, "types": { "number": 2 }, "examples": ["1001"], "children": {}, "items": null },
+          "status": { "n": 2, "types": { "string": 2 }, "examples": ["closed"], "children": {}, "items": null }
+        }
+      },
+      "samples": [
+        {
+          "at": "2026-12-28T08:55:05.000Z",
+          "url": "https://helpdesk.example.com/api/tenants/12/tickets/1001/close",
+          "status": 200,
+          "timeMs": 65,
+          "req": { "reason": "resolved" },
+          "res": { "id": 1001, "status": "closed" }
+        }
+      ]
+    }
+  },
+  "calls": [
+    { "n": 1, "at": 1000, "s": 880, "step": 0, "key": "POST helpdesk.example.com/api/auth/login", "status": 200, "timeMs": 120, "type": "Fetch" },
+    { "n": 2, "at": 1500, "s": 1440, "step": 0, "key": "GET helpdesk.example.com/api/tenants/{id}/tickets", "status": 200, "timeMs": 60, "type": "Fetch" },
+    { "n": 3, "at": 2000, "s": 1955, "step": 0, "key": "GET helpdesk.example.com/api/tenants/{id}/tickets/{id}", "status": 200, "timeMs": 45, "type": "Fetch" },
+    { "n": 4, "at": 2500, "s": 2435, "step": 0, "key": "POST helpdesk.example.com/api/tenants/{id}/tickets/{id}/close", "status": 200, "timeMs": 65, "type": "Fetch" }
+  ],
+  "chains": {
+    "tickets-to-detail": {
+      "from": { "key": "GET helpdesk.example.com/api/tenants/{id}/tickets", "path": "$.items[].id", "n": 2 },
+      "to": { "key": "GET helpdesk.example.com/api/tenants/{id}/tickets/{id}", "where": "path" },
+      "count": 2,
+      "example": "1001",
+      "pairs": [[2, 3]]
+    },
+    "detail-to-close": {
+      "from": { "key": "GET helpdesk.example.com/api/tenants/{id}/tickets/{id}", "path": "$.id", "n": 3 },
+      "to": { "key": "POST helpdesk.example.com/api/tenants/{id}/tickets/{id}/close", "where": "path" },
+      "count": 2,
+      "example": "1001",
+      "pairs": [[3, 4]]
+    }
+  }
+}

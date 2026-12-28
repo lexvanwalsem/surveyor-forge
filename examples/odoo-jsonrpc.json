@@ -1,0 +1,81 @@
+{
+  "schemaVersion": 1,
+  "surveyorVersion": "0.15.0",
+  "started": "2026-12-28T09:10:00.000Z",
+  "steps": [],
+  "navs": [],
+  "endpoints": {
+    "POST odoo.example.com/web/dataset/call_kw/mail.message/search_read [mail.message.search_read]": {
+      "key": "POST odoo.example.com/web/dataset/call_kw/mail.message/search_read [mail.message.search_read]",
+      "method": "POST",
+      "host": "odoo.example.com",
+      "path": "/web/dataset/call_kw/mail.message/search_read",
+      "rpc": "mail.message.search_read",
+      "type": "XHR",
+      "count": 4,
+      "statuses": { "200": 4 },
+      "timeSum": 640,
+      "timeMax": 200,
+      "query": {},
+      "reqTypes": { "application/json": 4 },
+      "resTypes": { "application/json": 4 },
+      "cookies": { "session_id": 4 },
+      "req": {
+        "n": 4,
+        "types": { "object": 4 },
+        "examples": [],
+        "items": null,
+        "children": {
+          "jsonrpc": { "n": 4, "types": { "string": 4 }, "examples": ["2.0"], "children": {}, "items": null },
+          "method": { "n": 4, "types": { "string": 4 }, "examples": ["call"], "children": {}, "items": null },
+          "params": {
+            "n": 4,
+            "types": { "object": 4 },
+            "examples": [],
+            "items": null,
+            "children": {
+              "model": { "n": 4, "types": { "string": 4 }, "examples": ["mail.message"], "children": {}, "items": null },
+              "method": { "n": 4, "types": { "string": 4 }, "examples": ["search_read"], "children": {}, "items": null }
+            }
+          }
+        }
+      },
+      "res": {
+        "n": 4,
+        "types": { "object": 4 },
+        "examples": [],
+        "items": null,
+        "children": {
+          "result": {
+            "n": 4,
+            "types": { "array": 4 },
+            "examples": [],
+            "children": {},
+            "items": {
+              "n": 8,
+              "types": { "object": 8 },
+              "examples": [],
+              "items": null,
+              "children": {
+                "id": { "n": 8, "types": { "number": 8 }, "examples": ["8"], "children": {}, "items": null },
+                "subject": { "n": 8, "types": { "string": 8 }, "examples": ["Where is my order?"], "children": {}, "items": null }
+              }
+            }
+          }
+        }
+      },
+      "samples": [
+        {
+          "at": "2026-12-28T09:10:05.000Z",
+          "url": "https://odoo.example.com/web/dataset/call_kw/mail.message/search_read",
+          "status": 200,
+          "timeMs": 160,
+          "req": { "jsonrpc": "2.0", "method": "call", "params": { "model": "mail.message", "method": "search_read", "args": [], "kwargs": {} } },
+          "res": { "jsonrpc": "2.0", "result": [{ "id": 8, "subject": "Where is my order?" }] }
+        }
+      ]
+    }
+  },
+  "calls": [],
+  "chains": {}
+}

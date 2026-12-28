@@ -1,0 +1,188 @@
+import type {
+  Blueprint,
+  BlueprintOverrides,
+  BlueprintWarning,
+  HostProfile,
+} from '../types/blueprint.js';
+import { SurveyorInputAdapter, type InputAdapter } from '../input/surveyor-adapter.js';
+import { analyzeEndpoints } from './endpoint-analyzer.js';
+import { analyzeAuth } from './auth-analyzer.js';
+import { analyzeFlows } from './flow-analyzer.js';
+import { toCamelCase } from '../util.js';
+
+export interface BuildBlueprintOptions {
+  serviceName?: string;
+  overrides?: BlueprintOverrides;
+  inputAdapters?: InputAdapter[];
+}
+
+function inferServiceName(hosts: HostProfile[]): string {
+  if (hosts.length === 0) return 'apiService';
+  const primary = hosts[0].host.replace(/:\d+$/, '');
+  const parts = primary.split('.').filter((p) => !['www', 'api', 'app', 'com', 'org', 'net', 'io', 'nl', 'example'].includes(p.toLowerCase()));
+  return toCamelCase(parts[0] || primary.split('.')[0] || 'apiService');
+}
+
+export function buildBlueprint(rawInput: unknown, options: BuildBlueprintOptions = {}): Blueprint {
+  const adapters = options.inputAdapters ?? [new SurveyorInputAdapter()];
+  const adapter = adapters.find((a) => a.canParse(rawInput));
+  if (!adapter) {
+    throw new Error('No input adapter could parse the provided recording.');
+  }
+
+  const recording = adapter.parse(rawInput);
+  const overrides = options.overrides;
+  const ignoreSet = new Set(overrides?.ignoreEndpoints ?? []);
+
+  const filteredRawEndpoints = recording.endpoints.filter((ep) => !ignoreSet.has(ep.key));
+  const endpoints = analyzeEndpoints(filteredRawEndpoints);
+
+  // Apply endpoint-level overrides (rename resource/action, description, path param names/types)
+  if (overrides?.endpoints) {
+    for (const ep of endpoints) {
+      const ov = overrides.endpoints[ep.key];
+      if (!ov) continue;
+      if (ov.resource) ep.resource = ov.resource;
+      if (ov.action) ep.action = ov.action;
+      if (ov.description) ep.description = ov.description;
+      if (ov.resource || ov.action) ep.id = `${ep.resource}.${ep.action}`;
+      if (ov.pathParams) {
+        for (const pp of ep.pathParams) {
+          const ppOv = ov.pathParams[pp.name];
+          if (!ppOv) continue;
+          if (ppOv.name && ppOv.name !== pp.name) {
+            ep.path = ep.path.replace(`{${pp.name}}`, `{${ppOv.name}}`);
+            pp.name = ppOv.name;
+          }
+          if (ppOv.type) pp.type = ppOv.type;
+        }
+      }
+    }
+  }
+
+  // Build host profiles
+  const hostMap = new Map<string, HostProfile>();
+  for (const ep of endpoints) {
+    const raw = filteredRawEndpoints.find((r) => r.key === ep.key);
+    const existing = hostMap.get(ep.host) ?? {
+      host: ep.host,
+      baseUrl: overrides?.baseUrls?.[ep.host] ?? `https://${ep.host}`,
+      endpointCount: 0,
+      protocols: [],
+      stack: [],
+      constantHeaders: {},
+    };
+    existing.endpointCount++;
+    if (!existing.protocols.includes(ep.protocol)) existing.protocols.push(ep.protocol);
+    if (raw?.safeHeaders) {
+      for (const h of ['response server', 'response x-powered-by']) {
+        for (const v of Object.keys(raw.safeHeaders[h] ?? {})) {
+          if (!existing.stack.includes(v)) existing.stack.push(v);
+        }
+      }
+    }
+    for (const h of ep.headers) {
+      if (h.direction === 'request' && h.isConstant && !h.isAuthRelated && h.exampleValues.length === 1) {
+        const lower = h.name.toLowerCase();
+        if (!['content-type', 'accept', 'origin'].includes(lower)) {
+          existing.constantHeaders[lower] = h.exampleValues[0];
+        }
+      }
+    }
+    hostMap.set(ep.host, existing);
+  }
+  const hosts = [...hostMap.values()].sort((a, b) => b.endpointCount - a.endpointCount || a.host.localeCompare(b.host));
+
+  const serviceName = options.serviceName ?? overrides?.serviceName ?? inferServiceName(hosts);
+  const auth = analyzeAuth(endpoints, filteredRawEndpoints, recording.chains, serviceName, recording.localSession);
+
+  // Apply auth overrides
+  if (overrides?.auth) {
+    if (overrides.auth.strategy) auth.strategy = overrides.auth.strategy;
+    if (overrides.auth.requiredInputs) auth.requiredInputs = overrides.auth.requiredInputs;
+    const primaryHostRecipe = auth.hosts.find((h) => h.host === auth.primaryHost);
+    if (primaryHostRecipe) {
+      if (overrides.auth.strategy) primaryHostRecipe.strategy = overrides.auth.strategy;
+      if (overrides.auth.csrfCookie) primaryHostRecipe.csrfCookie = overrides.auth.csrfCookie;
+      if (overrides.auth.csrfHeader) primaryHostRecipe.csrfHeader = overrides.auth.csrfHeader;
+      if (overrides.auth.requiredInputs) primaryHostRecipe.requiredInputs = overrides.auth.requiredInputs;
+      if (overrides.auth.steps) primaryHostRecipe.steps = overrides.auth.steps;
+    }
+  }
+
+  const { flows, backgroundCalls } = analyzeFlows(
+    endpoints,
+    recording.calls,
+    recording.steps,
+    recording.navs,
+    recording.chains,
+  );
+
+  // Collect actionable warnings
+  const warnings: BlueprintWarning[] = [];
+  if (recording.schemaVersion < 1) {
+    warnings.push({
+      severity: 'info',
+      code: 'LEGACY_EXPORT',
+      message: 'Input uses legacy pre-v1 Surveyor export format; query examples and custom header values may be missing.',
+    });
+  }
+  for (const gap of auth.gaps) {
+    warnings.push({ severity: 'warn', code: 'AUTH_GAP', message: gap });
+  }
+  for (const ep of endpoints) {
+    if (ep.responseSchema?.truncated || ep.requestSchema?.truncated) {
+      warnings.push({
+        severity: 'info',
+        code: 'TRUNCATED_SAMPLE',
+        message: 'Sample payload was truncated by Surveyor; verify array/object schemas against live responses.',
+        endpointKey: ep.key,
+      });
+    }
+    if (ep.count === 1 && !ep.isAuthEndpoint) {
+      warnings.push({
+        severity: 'info',
+        code: 'SINGLE_SAMPLE',
+        message: 'Only 1 call recorded for this endpoint; optional fields cannot be distinguished yet.',
+        endpointKey: ep.key,
+      });
+    }
+  }
+  for (const flow of flows) {
+    for (const c of flow.calls) {
+      for (const b of c.bindings) {
+        if (b.trace.level === 'heuristic') {
+          warnings.push({
+            severity: 'warn',
+            code: 'HEURISTIC_BINDING',
+            message: `Flow "${flow.name}": ${b.trace.reason}`,
+            endpointKey: c.endpointKey,
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    blueprintVersion: 1,
+    serviceName,
+    generatedAt: new Date().toISOString(),
+    source: {
+      adapter: adapter.name,
+      schemaVersion: recording.schemaVersion,
+      surveyorVersion: recording.surveyorVersion,
+      started: recording.started,
+      totalCalls: endpoints.reduce((sum, ep) => sum + ep.count, 0),
+      totalEndpoints: endpoints.length,
+    },
+    hosts,
+    auth,
+    endpoints,
+    flows,
+    backgroundCalls,
+    warnings,
+    ...(recording.localSession && Object.keys(recording.localSession).length > 0
+      ? { localSession: recording.localSession }
+      : {}),
+  };
+}

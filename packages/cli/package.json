@@ -1,0 +1,16 @@
+{
+  "name": "@surveyor-forge/cli",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "surveyor-forge": "./dist/src/bin.js"
+  },
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "dependencies": {
+    "@surveyor-forge/core": "*",
+    "@surveyor-forge/target-ts": "*"
+  }
+}

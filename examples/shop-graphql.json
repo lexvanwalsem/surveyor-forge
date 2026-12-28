@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "surveyorVersion": "0.15.0",
+  "started": "2026-12-28T09:20:00.000Z",
+  "steps": [],
+  "navs": [],
+  "endpoints": {
+    "POST shop.example.com/graphql [GetOrder]": {
+      "key": "POST shop.example.com/graphql [GetOrder]",
+      "method": "POST",
+      "host": "shop.example.com",
+      "path": "/graphql",
+      "rpc": "GetOrder",
+      "type": "Fetch",
+      "count": 2,
+      "statuses": { "200": 2 },
+      "timeSum": 150,
+      "timeMax": 90,
+      "query": {},
+      "reqTypes": { "application/json": 2 },
+      "resTypes": { "application/json": 2 },
+      "auth": { "Bearer (JWT)": 2 },
+      "subs": { "order": 2, "customer": 2 },
+      "req": {
+        "n": 2,
+        "types": { "object": 2 },
+        "examples": [],
+        "items": null,
+        "children": {
+          "operationName": { "n": 2, "types": { "string": 2 }, "examples": ["GetOrder"], "children": {}, "items": null },
+          "query": { "n": 2, "types": { "string": 2 }, "examples": ["query GetOrder($id: ID!) { order(id: $id) { id total } }"], "children": {}, "items": null }
+        }
+      },
+      "res": {
+        "n": 2,
+        "types": { "object": 2 },
+        "examples": [],
+        "items": null,
+        "children": {
+          "data": {
+            "n": 2,
+            "types": { "object": 2 },
+            "examples": [],
+            "items": null,
+            "children": {
+              "order": {
+                "n": 2,
+                "types": { "object": 2 },
+                "examples": [],
+                "items": null,
+                "children": {
+                  "id": { "n": 2, "types": { "string": 2 }, "examples": ["ord_123"], "children": {}, "items": null },
+                  "total": { "n": 2, "types": { "number": 2 }, "examples": ["49.95"], "children": {}, "items": null }
+                }
+              }
+            }
+          }
+        }
+      },
+      "samples": [
+        {
+          "at": "2026-12-28T09:20:03.000Z",
+          "url": "https://shop.example.com/graphql",
+          "status": 200,
+          "timeMs": 75,
+          "req": { "operationName": "GetOrder", "query": "query GetOrder($id: ID!) { order(id: $id) { id total } }", "variables": { "id": "ord_123" } },
+          "res": { "data": { "order": { "id": "ord_123", "total": 49.95 } } }
+        }
+      ]
+    }
+  },
+  "calls": [],
+  "chains": {}
+}
