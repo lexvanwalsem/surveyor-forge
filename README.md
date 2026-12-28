@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="icons/icon.svg" alt="Surveyor Forge logo" width="96" height="96">
+</p>
+
 <h1 align="center">Surveyor Forge</h1>
 
 <p align="center">
@@ -7,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/lexvanwalsem/surveyor-forge/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/lexvanwalsem/surveyor-forge/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="Node.js >=20" src="https://img.shields.io/badge/Node.js-%3E%3D20-17794a">
+  <img alt="Node.js 20 or newer" src="https://img.shields.io/badge/Node.js-%3E%3D20-17794a">
   <img alt="Zero runtime dependencies" src="https://img.shields.io/badge/runtime%20dependencies-none-17794a">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-17794a">
 </p>
@@ -26,7 +30,7 @@ Surveyor JSON (v1 or legacy)
           ├── BLUEPRINT.md     ── endpoints, schemas, pagination, rate limits & flows
           ├── AUTH.md          ── detected login/CSRF/OTP flow & required env vars
           ├── diff / verify    ── detect API drift & smoke-test live endpoints
-          ├── ui               ── local web UI for reviewing & previewing overrides
+          ├── ui               ── local Studio UI (drop, inspect, preview, generate, verify)
           └── overrides.json   ── your renames and fixes, never clobbered
           │
           ▼  Target Emitters + Runtime Adapters
@@ -46,7 +50,7 @@ Surveyor JSON (v1 or legacy)
 - **Auto-pagination & rate limits**: detects `page`, `offset`, `cursor`, and `Link` `rel="next"` pagination and generates async iterator / generator helpers (`*All()` / `*_all()`).
 - **Multi-step flows**: turns recorded steps and data-flow chains into typed workflow functions with explicit confidence levels (`high`, `medium`, `heuristic`).
 - **Live verify & API drift diff**: smoke-test read-only endpoints against a live API (with optional `--local-session` and `--allow-mutations`) and diff two recordings to catch breaking changes.
-- **Local Blueprint review UI**: run `surveyor-forge ui` to inspect auth, endpoints, flows, warnings, and preview overrides live in the browser.
+- **Local Studio UI**: run `surveyor-forge ui` with or without a file to drag-and-drop recordings, inspect auth/flows/schemas, preview overrides live, preview generated code across all 4 targets, and run live verification.
 - **Safe regeneration**: user extensions live in `custom/overrides.ts` / `overrides.py`, `index.ts` / `__init__.py`, and `.env.example`, which are preserved across regenerations.
 - **Zero runtime dependencies**: requires only Node.js 20+ (native `fetch`).
 
@@ -72,32 +76,41 @@ cd surveyor-forge
 npm install
 npm run build
 npm test
+# Optional: make `surveyor-forge` available globally
+npm link
 ```
 
-### Common commands
+## Workflow with Surveyor (End-to-End)
 
-```sh
-# List available generator targets
-node packages/cli/dist/src/bin.js targets
+1. **Record in Chrome with [Surveyor](https://github.com/lexvanwalsem/surveyor) (`0.16.0+`)**
+   - Open your target web app, click **Surveyor → Record this tab**, and perform the actions you want (login, list, detail, update, etc.).
+   - *(Optional for local replay/testing)*: enable **Include local session & custom headers (local testing only)** in Surveyor's Options panel so Surveyor Forge can also capture constant headers and test against your active session. Never commit exports containing `localSession`.
+2. **Export JSON from Surveyor**
+   - Open Surveyor's popup or full view and click **Export JSON** (saves `endpoints-YYYY-MM-DD-HH-MM-SS.json` with `schemaVersion: 1`).
+3. **Open it in Surveyor Forge Studio (visual workflow)**
+   ```sh
+   surveyor-forge ui
+   ```
+   - Open `http://127.0.0.1:4177`, drag-and-drop your exported JSON, inspect **Auth Recipe**, **Endpoints**, **Flows**, and **Warnings**, tweak **Overrides**, preview generated code in **Generate**, and run read-only smoke tests in **Verify**.
+4. **Or run via CLI**
+   ```sh
+   # Analyze into blueprint.json + BLUEPRINT.md + AUTH.md
+   surveyor-forge analyze endpoints.json --out ./my-service --name myService
 
-# 1. Analyze a Surveyor recording into blueprint.json + BLUEPRINT.md + AUTH.md
-node packages/cli/dist/src/bin.js analyze examples/helpdesk-rest.json --out ./tmp/helpdesk-bp --name helpdesk
+   # Inspect auth & flows
+   surveyor-forge inspect ./my-service/blueprint.json --section auth
+   surveyor-forge inspect ./my-service/blueprint.json --section flows
 
-# 2. Inspect details in the terminal or launch the local review UI
-node packages/cli/dist/src/bin.js inspect ./tmp/helpdesk-bp/blueprint.json --section auth
-node packages/cli/dist/src/bin.js inspect ./tmp/helpdesk-bp/blueprint.json --section flows
-node packages/cli/dist/src/bin.js ui ./tmp/helpdesk-bp/blueprint.json --port 4177
+   # Generate integrations for any target
+   surveyor-forge generate ./my-service/blueprint.json --target ts --standalone --out ./my-ts-sdk
+   surveyor-forge generate ./my-service/blueprint.json --target mcp --standalone --out ./my-mcp
+   surveyor-forge generate ./my-service/blueprint.json --target openapi --out ./my-openapi
+   surveyor-forge generate ./my-service/blueprint.json --target python --out ./my-python-sdk
 
-# 3. Generate integrations for any target
-node packages/cli/dist/src/bin.js generate ./tmp/helpdesk-bp/blueprint.json --target ts --standalone --out ./tmp/helpdesk-ts
-node packages/cli/dist/src/bin.js generate ./tmp/helpdesk-bp/blueprint.json --target mcp --standalone --out ./tmp/helpdesk-mcp
-node packages/cli/dist/src/bin.js generate ./tmp/helpdesk-bp/blueprint.json --target openapi --out ./tmp/helpdesk-openapi
-node packages/cli/dist/src/bin.js generate ./tmp/helpdesk-bp/blueprint.json --target python --out ./tmp/helpdesk-python
-
-# 4. Verify live endpoints & detect API drift between recordings
-node packages/cli/dist/src/bin.js verify ./tmp/helpdesk-bp/blueprint.json --base-url https://api.example.com --env .env.local
-node packages/cli/dist/src/bin.js diff old-blueprint.json new-blueprint.json --out diff.md --fail-on-breaking
-```
+   # Verify live endpoints & detect API drift between recordings
+   surveyor-forge verify ./my-service/blueprint.json --base-url https://api.example.com --local-session
+   surveyor-forge diff old-blueprint.json new-blueprint.json --out diff.md --fail-on-breaking
+   ```
 
 ### Using a generated TypeScript client
 
@@ -116,20 +129,13 @@ const closed = await loginAndCloseTicketFlow(client, { tenantId: 12 });
 console.log(closed);
 ```
 
-## Working with Surveyor
-
-Export a recording from [Surveyor](https://github.com/lexvanwalsem/surveyor) (`0.16.0+` emits `schemaVersion: 1` with query examples and optional local session/custom header capture; older pre-v1 exports are supported too):
-
-- By default, Surveyor never stores cookie or token values.
-- For local replay, `verify --local-session`, or `localSessionFileProvider`, you can opt in to **Include local session & custom headers (local testing only)** in the Surveyor popup. Never commit exports containing `localSession` data.
-
 ## Status
 
 All planned core phases are implemented:
 
 - **Phase 1**: Blueprint IR with provenance, Auth Recipe Engine, runtime adapters, hybrid & standalone TypeScript SDK target, CLI (`analyze`, `inspect`, `generate`, `targets`).
 - **Phase 2**: `target-mcp`, `target-openapi`, live `verify`, and API drift `diff`.
-- **Phase 3**: `target-python`, `browserSessionAuth` (local session file, Playwright callback, CDP browser), and local Blueprint review `ui`.
+- **Phase 3**: `target-python`, `browserSessionAuth` (local session file, Playwright callback, CDP browser), and local Studio `ui` (drag-and-drop load, live overrides, generate preview, live verify).
 
 ## Contributing & Security
 
