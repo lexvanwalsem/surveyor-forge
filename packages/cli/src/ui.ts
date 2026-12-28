@@ -4,7 +4,7 @@ import { buildOpenApiSpec } from '@surveyor-forge/target-openapi';
 import { buildMcpClientConfig, pushToWebhook, writeFilesToDirectory } from './destinations.js';
 import { verifyBlueprint } from './verify.js';
 
-export const UI_VERSION = '0.3.1';
+export const UI_VERSION = '0.3.2';
 
 const LOGO_SVG = encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3fd69c"/><stop offset="1" stop-color="#1b8a56"/></linearGradient><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbbf24"/><stop offset="1" stop-color="#d97706"/></linearGradient></defs><g fill="none" stroke="url(#g)" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"><path d="M58 10 C92 8 120 34 116 68 C112 100 80 120 50 112 C22 104 8 78 14 50 C20 24 36 12 58 10Z"/><path d="M72 28 C94 28 106 48 102 68 C98 88 78 100 58 94 C38 88 30 68 38 52 C44 38 56 28 72 28Z"/></g><path d="M71 42 L73.6 48.4 L80 51 L73.6 53.6 L71 60 L68.4 53.6 L62 51 L68.4 48.4 Z" fill="#f59e0b"/><path d="M50 64 H88 V70 C88 74 84 76 79 77 L81 84 H87 V89 H55 V84 H61 L63 77 C56 76 50 71 46 66 C48 64.6 49 64 50 64 Z" fill="url(#f)"/></svg>`,
@@ -397,6 +397,12 @@ function el(tag, attrs, ...children) {
   return node;
 }
 
+function appendSafe(parent, ...children) {
+  for (const ch of children.flat()) {
+    if (ch !== null && ch !== undefined && ch !== false) parent.append(ch);
+  }
+}
+
 function toWords(input) {
   return String(input || '')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -784,7 +790,7 @@ function renderSummary() {
   const siteHost = primarySiteHost(blueprint);
   const allHosts = (blueprint.hosts || []).map((h) => h.host);
   const extraCount = allHosts.length > 1 ? allHosts.length - 1 : 0;
-  s.append(
+  appendSafe(s,
     el('span', { class: 'sitepill', title: 'Target API host(s): ' + allHosts.join(', ') },
       siteHost,
       extraCount ? el('span', { class: 'muted', style: 'font-family:system-ui,sans-serif; font-weight:500;' }, '+' + extraCount) : null,
@@ -1199,7 +1205,7 @@ function renderRight() {
       webhookResult ? el('p', { class: webhookResult.ok ? 'ok' : 'err' }, 'HTTP ' + webhookResult.status + (webhookResult.ok ? ' — delivered' : ' — rejected')) : null
     );
 
-    right.append(siteBanner, cardsRow, quickCard, previewCard, diskCard, whCard);
+    appendSafe(right, siteBanner, cardsRow, quickCard, previewCard, diskCard, whCard);
   } else if (mode === 'sdk') {
     const ep = blueprint.endpoints.find((e) => e.key === selectedKey) || blueprint.endpoints[0];
     if (ep) renderEndpointDetail(right, ep);
@@ -1239,7 +1245,7 @@ function renderRight() {
     if (!h) return;
     const envBlock = buildEnvTemplate(blueprint, h);
     const authSnippet = buildAuthSnippet(blueprint);
-    right.append(
+    appendSafe(right,
       el('div', { class: 'sectioncard' },
         el('div', { class: 'row', style: 'justify-content:space-between; margin-bottom:10px;' },
           el('h2', { style: 'margin:0;' }, 'Auth Recipe: ' + h.host),
