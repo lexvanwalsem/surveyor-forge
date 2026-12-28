@@ -4,5 +4,7 @@ dist/
 .env
 .env.local
 coverage/
+generated-*/
+exports/
 .DS_Store
 Thumbs.db

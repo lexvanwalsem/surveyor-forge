@@ -19,12 +19,29 @@ export interface BuildBlueprintOptions {
 
 const STATIC_RESOURCE_TYPES = new Set(['Script', 'Stylesheet', 'Image', 'Font', 'Media', 'Manifest', 'Other']);
 const STATIC_EXT_RE = /\.(m?js|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|eot|otf|map|mp4|webm|mp3)(\?|$)/i;
+const STATIC_JSON_RE = /(?:^|\/)(?:client-discovery|manifest|asset-manifest|browserconfig|version)\.json$/i;
+const I18N_JSON_RE = /\/(?:i18n|locales?|translations?)\/[^/]+\.json$/i;
 
-function isStaticAsset(ep: { type?: string; path: string }): boolean {
+function primaryMime(counts?: Record<string, number>): string {
+  if (!counts) return '';
+  return Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0]?.toLowerCase() ?? '';
+}
+
+function isStaticAsset(ep: { method: string; type?: string; path: string }): boolean {
+  if (ep.method.toUpperCase() === 'OPTIONS') return true;
+  if (STATIC_JSON_RE.test(ep.path) || I18N_JSON_RE.test(ep.path)) return true;
   if (ep.type === 'XHR' || ep.type === 'Fetch') return false;
   if (ep.type && STATIC_RESOURCE_TYPES.has(ep.type)) return true;
   if (!ep.type && STATIC_EXT_RE.test(ep.path)) return true;
   return false;
+}
+
+function isHtmlDocumentPage(ep: { method: string; type?: string; resTypes?: Record<string, number>; req?: unknown }): boolean {
+  if (ep.method.toUpperCase() !== 'GET') return false;
+  if (ep.req) return false;
+  if (ep.type === 'Document') return true;
+  const mime = primaryMime(ep.resTypes);
+  return mime.includes('text/html') && !mime.includes('json');
 }
 
 function inferServiceName(hosts: HostProfile[]): string {
@@ -46,15 +63,19 @@ export function buildBlueprint(rawInput: unknown, options: BuildBlueprintOptions
   const ignoreSet = new Set(overrides?.ignoreEndpoints ?? []);
 
   const nonIgnored = recording.endpoints.filter((ep) => !ignoreSet.has(ep.key));
-  const filteredRawEndpoints = options.includeStaticAssets
+  const nonStaticRawEndpoints = options.includeStaticAssets
     ? nonIgnored
     : nonIgnored.filter((ep) => !isStaticAsset(ep));
-  const filteredStaticEndpoints = nonIgnored.length - filteredRawEndpoints.length;
-  const endpoints = analyzeEndpoints(filteredRawEndpoints);
+  const htmlDocKeys = new Set(
+    options.includeStaticAssets
+      ? []
+      : nonStaticRawEndpoints.filter((ep) => isHtmlDocumentPage(ep)).map((ep) => ep.key),
+  );
+  const allAnalyzedEndpoints = analyzeEndpoints(nonStaticRawEndpoints);
 
   // Apply endpoint-level overrides (rename resource/action, description, path param names/types)
   if (overrides?.endpoints) {
-    for (const ep of endpoints) {
+    for (const ep of allAnalyzedEndpoints) {
       const ov = overrides.endpoints[ep.key];
       if (!ov) continue;
       if (ov.resource) ep.resource = ov.resource;
@@ -75,10 +96,19 @@ export function buildBlueprint(rawInput: unknown, options: BuildBlueprintOptions
     }
   }
 
-  // Build host profiles
+  // Filter non-auth HTML Document pages out of SDK endpoints, while letting auth-analyzer inspect them
+  // for hidden CSRF inputs and embedded <meta> bearer tokens (e.g. spas:token).
+  const endpoints = options.includeStaticAssets
+    ? allAnalyzedEndpoints
+    : allAnalyzedEndpoints.filter((ep) => !htmlDocKeys.has(ep.key));
+  const filteredStaticEndpoints = nonIgnored.length - endpoints.length;
+  const rawByKey = new Map(nonStaticRawEndpoints.map((r) => [r.key, r]));
+
+  // Build host profiles from API endpoints only (fallback to all if recording only has HTML pages)
+  const hostSourceEndpoints = endpoints.length > 0 ? endpoints : allAnalyzedEndpoints;
   const hostMap = new Map<string, HostProfile>();
-  for (const ep of endpoints) {
-    const raw = filteredRawEndpoints.find((r) => r.key === ep.key);
+  for (const ep of hostSourceEndpoints) {
+    const raw = rawByKey.get(ep.key);
     const existing = hostMap.get(ep.host) ?? {
       host: ep.host,
       baseUrl: overrides?.baseUrls?.[ep.host] ?? `https://${ep.host}`,
@@ -109,7 +139,26 @@ export function buildBlueprint(rawInput: unknown, options: BuildBlueprintOptions
   const hosts = [...hostMap.values()].sort((a, b) => b.endpointCount - a.endpointCount || a.host.localeCompare(b.host));
 
   const serviceName = options.serviceName ?? overrides?.serviceName ?? inferServiceName(hosts);
-  const auth = analyzeAuth(endpoints, filteredRawEndpoints, recording.chains, serviceName, recording.localSession);
+  const auth = analyzeAuth(allAnalyzedEndpoints, nonStaticRawEndpoints, recording.chains, serviceName, recording.localSession);
+  if (hosts.length > 0) {
+    const apiHostSet = new Set(hosts.map((h) => h.host));
+    const filteredAuthHosts = auth.hosts.filter((h) => apiHostSet.has(h.host));
+    if (filteredAuthHosts.length > 0) {
+      auth.hosts = filteredAuthHosts;
+      if (!apiHostSet.has(auth.primaryHost)) {
+        const nextPrimary = [...filteredAuthHosts].sort((a, b) => {
+          const aCount = hostMap.get(a.host)?.endpointCount ?? 0;
+          const bCount = hostMap.get(b.host)?.endpointCount ?? 0;
+          return ((b.strategy !== 'none' ? 1000 : 0) + bCount) - ((a.strategy !== 'none' ? 1000 : 0) + aCount);
+        })[0];
+        auth.primaryHost = nextPrimary.host;
+        auth.strategy = nextPrimary.strategy;
+        auth.requiredInputs = nextPrimary.requiredInputs;
+        auth.trace = nextPrimary.trace;
+      }
+      auth.gaps = filteredAuthHosts.flatMap((h) => h.gaps.map((g) => (filteredAuthHosts.length > 1 ? `[${h.host}] ${g}` : g)));
+    }
+  }
 
   // Apply auth overrides
   if (overrides?.auth) {

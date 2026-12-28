@@ -90,15 +90,29 @@ function validateAgainstSchema(value: unknown, schema: SchemaNode | undefined, p
   return issues;
 }
 
-function buildAuth(blueprint: Blueprint, transport: FetchTransport, env: Record<string, string | undefined>, useLocalSession: boolean): AuthAdapter {
-  const primary = blueprint.auth.hosts.find((h) => h.host === blueprint.auth.primaryHost) ?? blueprint.auth.hosts[0];
-  if (!primary) return noAuth();
+function hasExecutableLoginFlow(auth: Blueprint['auth']['hosts'][number] | undefined): boolean {
+  if (!auth) return false;
+  return (
+    auth.steps.some((s) => s.role === 'login' || s.role === 'otp') &&
+    auth.steps.some((s) => s.extractors.length > 0)
+  );
+}
 
-  if (useLocalSession && blueprint.localSession?.[primary.host]) {
-    const s = blueprint.localSession[primary.host];
+function buildAuthForHost(
+  blueprint: Blueprint,
+  host: string,
+  transport: FetchTransport,
+  env: Record<string, string | undefined>,
+  useLocalSession: boolean,
+): AuthAdapter {
+  const hostAuth = blueprint.auth.hosts.find((h) => h.host === host);
+  if (!hostAuth) return noAuth();
+
+  if (useLocalSession && blueprint.localSession?.[hostAuth.host]) {
+    const s = blueprint.localSession[hostAuth.host];
     return browserSessionAuth({
-      csrfCookie: primary.csrfCookie,
-      csrfHeader: primary.csrfHeader,
+      csrfCookie: hostAuth.csrfCookie,
+      csrfHeader: hostAuth.csrfHeader,
       refreshOn401: false,
       provider: {
         async capture() {
@@ -114,37 +128,45 @@ function buildAuth(blueprint: Blueprint, transport: FetchTransport, env: Record<
     });
   }
 
-  if (primary.steps.length > 0) {
+  if (hasExecutableLoginFlow(hostAuth)) {
     const credentials: Record<string, string | undefined> = {};
-    for (const inp of primary.requiredInputs) credentials[inp.name] = env[inp.envVar];
-    const hasAll = primary.requiredInputs.every((i) => Boolean(credentials[i.name]));
+    for (const inp of hostAuth.requiredInputs) credentials[inp.name] = env[inp.envVar];
+    const totpEnvVar = hostAuth.requiredInputs.find((i) => i.name === 'totpSecret')?.envVar;
+    const totpSecret = totpEnvVar ? env[totpEnvVar] : undefined;
+    const hasAll = hostAuth.requiredInputs.every((i) => {
+      if (!i.required) return true;
+      if (i.name === 'otpCode' && totpSecret) return true;
+      return Boolean(credentials[i.name]);
+    });
     if (hasAll) {
       return loginFlowAuth({
         recipe: {
-          strategy: primary.strategy,
-          csrfCookie: primary.csrfCookie,
-          csrfHeader: primary.csrfHeader,
-          steps: primary.steps,
+          strategy: hostAuth.strategy,
+          csrfCookie: hostAuth.csrfCookie,
+          csrfHeader: hostAuth.csrfHeader,
+          steps: hostAuth.steps,
         },
         credentials,
+        totpSecret,
         transport,
       });
     }
   }
 
-  if (primary.strategy === 'bearer-static' || primary.strategy === 'mixed') {
-    const token = env[primary.requiredInputs[0]?.envVar ?? ''];
+  if (hostAuth.strategy === 'bearer-static' || hostAuth.strategy === 'mixed') {
+    const tokenInput = hostAuth.requiredInputs.find((i) => i.name === 'bearerToken') ?? hostAuth.requiredInputs[0];
+    const token = env[tokenInput?.envVar ?? ''];
     if (token) return bearerAuth({ token });
   }
-  if (primary.strategy === 'api-key-header') {
-    const inp = primary.requiredInputs[0];
+  if (hostAuth.strategy === 'api-key-header') {
+    const inp = hostAuth.requiredInputs[0];
     const val = env[inp?.envVar ?? ''];
     if (inp && val) return apiKeyAuth({ name: inp.location, value: val, in: 'header' });
   }
-  if (primary.strategy === 'cookie-session' || primary.strategy === 'cookie-csrf') {
-    const cookieVal = env[primary.requiredInputs[0]?.envVar ?? ''];
+  if (hostAuth.strategy === 'cookie-session' || hostAuth.strategy === 'cookie-csrf') {
+    const cookieVal = env[hostAuth.requiredInputs[0]?.envVar ?? ''];
     if (cookieVal) {
-      return cookieSessionAuth({ cookies: cookieVal, csrfCookie: primary.csrfCookie, csrfHeader: primary.csrfHeader });
+      return cookieSessionAuth({ cookies: cookieVal, csrfCookie: hostAuth.csrfCookie, csrfHeader: hostAuth.csrfHeader });
     }
   }
   return noAuth();
@@ -155,16 +177,32 @@ export async function verifyBlueprint(blueprint: Blueprint, options: VerifyOptio
   const env: Record<string, string | undefined> = { ...fileEnv, ...(options.env ?? process.env) };
   const primaryHost = blueprint.hosts.find((h) => h.host === blueprint.auth.primaryHost) ?? blueprint.hosts[0];
   const baseUrl = options.baseUrl ?? primaryHost?.baseUrl ?? 'https://localhost';
+  const isCustomOverrideUrl = Boolean(
+    options.baseUrl &&
+    primaryHost &&
+    options.baseUrl.replace(/\/+$/, '') !== primaryHost.baseUrl.replace(/\/+$/, ''),
+  );
 
-  const transport = new FetchTransport({
-    baseUrl,
-    defaultHeaders: primaryHost?.constantHeaders ?? {},
-    fetchImpl: options.fetchImpl,
-    maxRetries: 1,
-    retryDelayMs: 100,
-  });
-  const auth = buildAuth(blueprint, transport, env, Boolean(options.useLocalSession));
-  const client = new ServiceClient({ transport, auth });
+  const clientCache = new Map<string, ServiceClient>();
+  const getClientForHost = (host: string): ServiceClient => {
+    const cacheKey = isCustomOverrideUrl || !host ? (primaryHost?.host ?? '__primary__') : host;
+    const existing = clientCache.get(cacheKey);
+    if (existing) return existing;
+
+    const hostProfile = blueprint.hosts.find((h) => h.host === cacheKey);
+    const resolvedBaseUrl = isCustomOverrideUrl ? baseUrl : (hostProfile?.baseUrl ?? `https://${cacheKey}`);
+    const transport = new FetchTransport({
+      baseUrl: resolvedBaseUrl,
+      defaultHeaders: hostProfile?.constantHeaders ?? {},
+      fetchImpl: options.fetchImpl,
+      maxRetries: 1,
+      retryDelayMs: 100,
+    });
+    const auth = buildAuthForHost(blueprint, cacheKey, transport, env, Boolean(options.useLocalSession));
+    const created = new ServiceClient({ transport, auth });
+    clientCache.set(cacheKey, created);
+    return created;
+  };
 
   const filter = options.endpointFilter?.toLowerCase();
   const results: EndpointVerifyResult[] = [];
@@ -202,7 +240,8 @@ export async function verifyBlueprint(blueprint: Blueprint, options: VerifyOptio
 
     const started = performance.now();
     try {
-      const { response, adapter } = await client.requestRaw({
+      const epClient = getClientForHost(ep.host);
+      const { response, adapter } = await epClient.requestRaw({
         protocol: ep.protocol,
         method: ep.method,
         path: ep.path,

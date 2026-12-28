@@ -9,9 +9,11 @@ import {
   apiKeyAuth,
   bearerAuth,
   cookieSessionAuth,
+  generateTotp,
   loginFlowAuth,
   paginate,
 } from '../src/index.js';
+import { createServer } from 'node:http';
 
 function jsonRes(body: unknown, status = 200, headers: Record<string, string | string[]> = {}): Response {
   const h = new Headers();
@@ -218,4 +220,143 @@ test('FetchTransport retries on 429 honoring Retry-After', async () => {
   const res = await transport.send({ method: 'GET', url: '/ping', headers: {} });
   assert.equal(res.status, 200);
   assert.equal(calls, 2);
+});
+
+test('generateTotp matches RFC 6238 SHA-1 test vectors and accepts spaced lowercase Base32', () => {
+  const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+  assert.equal(generateTotp(secret, { timestamp: 59_000, digits: 6 }), '287082');
+  assert.equal(generateTotp(secret, { timestamp: 59_000, digits: 8 }), '94287082');
+  assert.equal(generateTotp('gezd gnbv-gy3t qojq gezd gnbv gy3t qojq', { timestamp: 59_000, digits: 6 }), '287082');
+});
+
+test('loginFlowAuth executes 5-step HTML CSRF + 302 redirect + TOTP 2FA + meta bearer token flow', async () => {
+  const totpSecret = 'JBSWY3DPEHPK3PXP';
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const cookie = req.headers.cookie ?? '';
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      if (req.method === 'GET' && url.pathname === '/Account/Login') {
+        res.writeHead(200, {
+          'content-type': 'text/html',
+          'set-cookie': '.AspNetCore.Antiforgery=af1; HttpOnly; Path=/',
+        });
+        res.end('<form><input name="__RequestVerificationToken" type="hidden" value="csrf-step-1" /></form>');
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/Account/Login') {
+        const params = new URLSearchParams(body);
+        if (
+          params.get('__RequestVerificationToken') === 'csrf-step-1' &&
+          params.get('Login') === 'alice@club.test' &&
+          params.get('Password') === 's3cr3t' &&
+          cookie.includes('.AspNetCore.Antiforgery=af1')
+        ) {
+          res.writeHead(302, {
+            location: '/Account/2fa/LoginWith2fa',
+            'set-cookie': 'Identity.TwoFactorUserId=tfa1; HttpOnly; Path=/',
+          });
+          res.end();
+          return;
+        }
+        res.writeHead(400);
+        res.end('invalid login');
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/Account/2fa/LoginWith2fa') {
+        if (!cookie.includes('Identity.TwoFactorUserId=tfa1')) { res.writeHead(401); res.end(); return; }
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<form><input type="hidden" value="csrf-step-2" name="__RequestVerificationToken" /></form>');
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/Account/2fa/LoginWith2fa') {
+        const params = new URLSearchParams(body);
+        const expectedCode = generateTotp(totpSecret);
+        if (
+          params.get('__RequestVerificationToken') === 'csrf-step-2' &&
+          params.get('Input.TwoFactorCode') === expectedCode &&
+          params.get('RememberMe') === 'false'
+        ) {
+          res.writeHead(302, {
+            location: '/Account/',
+            'set-cookie': '.AspNetCore.Identity.Application=sess-ok; HttpOnly; Path=/',
+          });
+          res.end();
+          return;
+        }
+        res.writeHead(400);
+        res.end('invalid 2fa');
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/Account/') {
+        if (!cookie.includes('.AspNetCore.Identity.Application=sess-ok')) { res.writeHead(401); res.end(); return; }
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end("<html><head><meta name='spas:token' content='jwt-live-token' /></head></html>");
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/items') {
+        if (req.headers.authorization !== 'Bearer jwt-live-token') { res.writeHead(401); res.end(); return; }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ items: [{ id: 1 }] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const { port } = server.address() as { port: number };
+  try {
+    const transport = new FetchTransport({ baseUrl: `http://127.0.0.1:${port}`, maxRetries: 0 });
+    const auth = loginFlowAuth({
+      transport,
+      totpSecret,
+      credentials: { username: 'alice@club.test', password: 's3cr3t' },
+      recipe: {
+        strategy: 'otp-2step',
+        steps: [
+          {
+            name: 'csrf:login', role: 'csrf', method: 'GET', path: '/Account/Login', contentType: 'text/html',
+            inputBindings: [],
+            extractors: [{ source: 'html-input', from: '__RequestVerificationToken', target: 'form-field', targetName: '__RequestVerificationToken' }],
+          },
+          {
+            name: 'login', role: 'login', method: 'POST', path: '/Account/Login',
+            contentType: 'application/x-www-form-urlencoded', redirect: 'manual',
+            inputBindings: [
+              { inputName: 'username', target: 'body', location: '$.Login' },
+              { inputName: 'password', target: 'body', location: '$.Password' },
+            ],
+            staticBody: { RememberMe: 'false' },
+            extractors: [{ source: 'set-cookie', from: 'Identity.TwoFactorUserId', target: 'cookie-jar', targetName: 'Identity.TwoFactorUserId' }],
+          },
+          {
+            name: 'csrf:otp', role: 'csrf', method: 'GET', path: '/Account/2fa/LoginWith2fa', contentType: 'text/html',
+            inputBindings: [],
+            extractors: [{ source: 'html-input', from: '__RequestVerificationToken', target: 'form-field', targetName: '__RequestVerificationToken' }],
+          },
+          {
+            name: 'otp', role: 'otp', method: 'POST', path: '/Account/2fa/LoginWith2fa',
+            contentType: 'application/x-www-form-urlencoded', redirect: 'manual',
+            inputBindings: [{ inputName: 'otpCode', target: 'body', location: '$.Input.TwoFactorCode' }],
+            staticBody: { RememberMe: 'false' },
+            extractors: [{ source: 'set-cookie', from: '.AspNetCore.Identity.Application', target: 'cookie-jar', targetName: '.AspNetCore.Identity.Application' }],
+          },
+          {
+            name: 'token-page', role: 'token-page', method: 'GET', path: '/Account/', contentType: 'text/html',
+            inputBindings: [],
+            extractors: [{ source: 'html-meta', from: 'spas:token', target: 'bearer-token' }],
+          },
+        ],
+      },
+    });
+    const client = new ServiceClient({ transport, auth });
+    const data = await client.request<{ items: Array<{ id: number }> }>({ protocol: 'rest', method: 'GET', path: '/api/v1/items' });
+    assert.deepEqual(data, { items: [{ id: 1 }] });
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
 });

@@ -56,9 +56,9 @@ function detectProtocol(ep: SurveyorEndpoint): ProtocolKind {
 function inferAuthRole(ep: SurveyorEndpoint): 'login' | 'otp' | 'refresh' | 'logout' | undefined {
   const p = ep.path.toLowerCase();
   if (/\/(logout|signout|sign-out)(\/|$)/.test(p)) return 'logout';
-  if (/\/(otp|mfa|2fa|totp|verify)(\/|$)/.test(p)) return 'otp';
+  if (/\/(loginwith2fa|twofactor|2fa|mfa|otp|totp|verify)(\/|$)/.test(p)) return 'otp';
   if (/\/(refresh|renew|reauth)(\/|$)/.test(p)) return 'refresh';
-  if (AUTH_PATH_RE.test(p) && (ep.method === 'POST' || ep.method === 'PUT' || ep.method === 'GET')) {
+  if (/\/account\/login(\/|$)/.test(p) || (AUTH_PATH_RE.test(p) && (ep.method === 'POST' || ep.method === 'PUT' || ep.method === 'GET'))) {
     return 'login';
   }
   return undefined;
@@ -215,9 +215,9 @@ function inferPagination(ep: SurveyorEndpoint, queryParams: QueryParamSpec[]): P
   const totalPath = ep.res?.children && ('total' in ep.res.children ? '$.total' : 'totalCount' in ep.res.children ? '$.totalCount' : undefined);
 
   const cursorParam = findParam(/^(cursor|after|before|next_?token|page_?token)$/i);
-  const offsetParam = findParam(/^(offset|skip|start)$/i);
+  const offsetParam = findParam(/^(offset|skip|skip_?count|start)$/i);
   const pageParam = findParam(/^(page|page_?number|page_?index)$/i);
-  const sizeParam = findParam(/^(limit|per_?page|page_?size|take|size|count)$/i);
+  const sizeParam = findParam(/^(limit|per_?page|page_?size|take|size|count|max_?result_?count|max_?results)$/i);
 
   if (cursorParam) {
     const nextCursorPath = ep.res?.children

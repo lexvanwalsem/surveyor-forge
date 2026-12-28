@@ -143,6 +143,14 @@ function generateTypesFile(blueprint: Blueprint): string {
   return `${lines.join('\n')}\n`;
 }
 
+function hasExecutableLoginFlow(auth: Blueprint['auth']['hosts'][number] | undefined): boolean {
+  if (!auth) return false;
+  return (
+    auth.steps.some((s) => s.role === 'login' || s.role === 'otp') &&
+    auth.steps.some((s) => s.extractors.length > 0)
+  );
+}
+
 function generateClientFile(blueprint: Blueprint, options: TargetOptions): string {
   const className = toPascalCase(blueprint.serviceName);
   const envPrefix = toScreamingSnake(blueprint.serviceName);
@@ -151,6 +159,7 @@ function generateClientFile(blueprint: Blueprint, options: TargetOptions): strin
   const primaryBaseUrl = primaryHost?.baseUrl ?? 'https://localhost';
   const primaryAuth = blueprint.auth.hosts.find((h) => h.host === blueprint.auth.primaryHost) ?? blueprint.auth.hosts[0];
   const constantHeaders = primaryHost?.constantHeaders ?? {};
+  const executableLogin = hasExecutableLoginFlow(primaryAuth);
 
   const runtimeRecipe = primaryAuth
     ? {
@@ -164,6 +173,7 @@ function generateClientFile(blueprint: Blueprint, options: TargetOptions): strin
           host: s.host,
           path: s.path,
           contentType: s.contentType,
+          ...(s.redirect ? { redirect: s.redirect } : {}),
           inputBindings: s.inputBindings,
           staticBody: s.staticBody,
           extractors: s.extractors,
@@ -224,7 +234,9 @@ function generateClientFile(blueprint: Blueprint, options: TargetOptions): strin
   ];
 
   // Emit smart auth builder based on detected strategy
-  if (primaryAuth && primaryAuth.steps.length > 0) {
+  if (executableLogin && primaryAuth) {
+    const hasOtpStep = primaryAuth.steps.some((s) => s.role === 'otp');
+    const totpEnvVar = primaryAuth.requiredInputs.find((i) => i.name === 'totpSecret')?.envVar ?? `${envPrefix}_TOTP_SECRET`;
     const credMap = primaryAuth.requiredInputs
       .map((i) => `      ${JSON.stringify(i.name)}: env[${JSON.stringify(i.envVar)}],`)
       .join('\n');
@@ -234,13 +246,14 @@ function generateClientFile(blueprint: Blueprint, options: TargetOptions): strin
       `    recipe: AUTH_RECIPE,`,
       `    transport,`,
       `    otpProvider: options.otpProvider,`,
+      ...(hasOtpStep ? [`    totpSecret: env[${JSON.stringify(totpEnvVar)}],`] : []),
       `    credentials: {`,
       credMap,
       `    },`,
       `  });`,
     );
   } else if (blueprint.auth.strategy === 'bearer-static' || blueprint.auth.strategy === 'mixed') {
-    const tokenEnv = blueprint.auth.requiredInputs[0]?.envVar ?? `${envPrefix}_BEARER_TOKEN`;
+    const tokenEnv = blueprint.auth.requiredInputs.find((i) => i.name === 'bearerToken')?.envVar ?? blueprint.auth.requiredInputs[0]?.envVar ?? `${envPrefix}_BEARER_TOKEN`;
     lines.push(`  return bearerAuth({ token: env[${JSON.stringify(tokenEnv)}] ?? '' });`);
   } else if (blueprint.auth.strategy === 'api-key-header') {
     const inp = blueprint.auth.requiredInputs[0];
@@ -283,12 +296,15 @@ function generateClientFile(blueprint: Blueprint, options: TargetOptions): strin
   lines.push(`  let auth: AuthAdapter;`);
   lines.push(`  if (options.auth) {`);
   lines.push(`    auth = options.auth;`);
-  lines.push(`  } else if (options.credentials && AUTH_RECIPE.steps.length > 0) {`);
+  lines.push(`  } else if (options.credentials && AUTH_RECIPE.steps.some((s) => s.role === 'login' || s.role === 'otp') && AUTH_RECIPE.steps.some((s) => s.extractors.length > 0)) {`);
   lines.push(`    auth = loginFlowAuth({`);
   lines.push(`      recipe: AUTH_RECIPE,`);
   lines.push(`      transport,`);
   lines.push(`      credentials: options.credentials as Record<string, string | undefined>,`);
   lines.push(`      otpProvider: options.otpProvider,`);
+  if (primaryAuth?.steps.some((s) => s.role === 'otp')) {
+    lines.push(`      totpSecret: (options.credentials as Record<string, string | undefined>).totpSecret,`);
+  }
   lines.push(`    });`);
   if (blueprint.auth.strategy === 'bearer-static' || blueprint.auth.strategy === 'mixed') {
     lines.push(`  } else if (options.credentials?.bearerToken) {`);
@@ -457,7 +473,7 @@ function generateFlowsFile(blueprint: Blueprint, options: TargetOptions): string
           const concretePath = b.fromPath.replace(/\[\]/g, '[0]');
           return `${quoteProp(b.toLocation)}: readJsonPath(results[${b.fromCallIndex}], ${JSON.stringify(concretePath)}) as never`;
         });
-        callArgParts.push(`query: { ${qParts.join(', ')} }`);
+        callArgParts.push(`query: { ${qParts.join(', ')} } as unknown as NonNullable<Parameters<typeof client.${resName}.${actName}>[0]>['query']`);
       }
 
       const arg = callArgParts.length > 0 ? `{ ${callArgParts.join(', ')} }` : '';

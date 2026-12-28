@@ -1,4 +1,5 @@
 export * from './errors.js';
+export * from './totp.js';
 export * from './transport.js';
 export * from './auth.js';
 export * from './browser-auth.js';

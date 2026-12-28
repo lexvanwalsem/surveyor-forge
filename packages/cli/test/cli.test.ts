@@ -186,8 +186,10 @@ test('createUiServer supports empty start, drag-drop /api/load, /api/preview, /a
       ok: boolean;
       uiVersion: string;
       serviceName: string | null;
+      blueprintRevision: number;
+      endpointCount: number;
     };
-    assert.deepEqual(health, { ok: true, uiVersion: '0.3.2', serviceName: null });
+    assert.deepEqual(health, { ok: true, uiVersion: '0.4.0', serviceName: null, blueprintRevision: 0, endpointCount: 0 });
 
     const html = await fetch(`http://127.0.0.1:${port}/`).then((r) => r.text());
     assert.match(html, /Surveyor Forge/);
@@ -214,6 +216,13 @@ test('createUiServer supports empty start, drag-drop /api/load, /api/preview, /a
       body: JSON.stringify(raw),
     }).then((r) => r.json()) as { serviceName: string };
     assert.equal(loaded.serviceName, 'helpdesk');
+
+    const healthAfterLoad = await fetch(`http://127.0.0.1:${port}/api/health`).then((r) => r.json()) as {
+      blueprintRevision: number;
+      endpointCount: number;
+    };
+    assert.equal(healthAfterLoad.blueprintRevision, 1);
+    assert.ok(healthAfterLoad.endpointCount > 0);
 
     const preview = await fetch(`http://127.0.0.1:${port}/api/preview`, {
       method: 'POST',
@@ -294,4 +303,51 @@ test('parseProtocolArgs converts surveyor-forge:// URLs into studio CLI args', (
     parseProtocolArgs('surveyor-forge://start?port=4200&host=127.0.0.1&open=false'),
     ['studio', '--host', '127.0.0.1', '--port', '4200', '--no-open'],
   );
+});
+
+test('verifyBlueprint isolates multi-host requests and does not leak primary Bearer token to secondary hosts', async () => {
+  const seenPrimary: string[] = [];
+  const seenSecondary: string[] = [];
+  const bp = buildBlueprint({
+    schemaVersion: 1,
+    endpoints: {
+      'GET api.primary.test/v1/items': {
+        key: 'GET api.primary.test/v1/items',
+        method: 'GET', host: 'api.primary.test', path: '/v1/items', type: 'Fetch',
+        count: 1, statuses: { '200': 1 }, timeSum: 10, timeMax: 10, query: {},
+        auth: { bearer: 1 }, req: null, res: null,
+      },
+      'GET cdn.secondary.test/v1/public': {
+        key: 'GET cdn.secondary.test/v1/public',
+        method: 'GET', host: 'cdn.secondary.test', path: '/v1/public', type: 'Fetch',
+        count: 1, statuses: { '200': 1 }, timeSum: 10, timeMax: 10, query: {},
+        req: null, res: null,
+      },
+    },
+    localSession: {
+      'api.primary.test': { authorization: 'Bearer super-secret-primary-token' },
+    },
+  }, { serviceName: 'multi' });
+
+  const report = await verifyBlueprint(bp, {
+    useLocalSession: true,
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      if (url.startsWith('https://api.primary.test/')) {
+        seenPrimary.push(auth);
+        return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.startsWith('https://cdn.secondary.test/')) {
+        seenSecondary.push(auth);
+        return new Response('{"public":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+
+  assert.equal(report.passed, 2);
+  assert.equal(report.failed, 0);
+  assert.deepEqual(seenPrimary, ['Bearer super-secret-primary-token']);
+  assert.deepEqual(seenSecondary, ['']);
 });

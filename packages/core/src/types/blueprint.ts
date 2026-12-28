@@ -137,20 +137,21 @@ export interface AuthInputSpec {
 }
 
 export interface AuthExtractor {
-  source: 'json-path' | 'set-cookie' | 'header';
+  source: 'json-path' | 'set-cookie' | 'header' | 'html-input' | 'html-meta';
   from: string;
-  target: 'bearer-token' | 'refresh-token' | 'cookie-jar' | 'csrf-header' | 'header';
+  target: 'bearer-token' | 'refresh-token' | 'cookie-jar' | 'csrf-header' | 'header' | 'form-field';
   targetName?: string;
 }
 
 export interface AuthStepSpec {
   name: string;
-  role: 'login' | 'otp' | 'refresh';
+  role: 'csrf' | 'login' | 'otp' | 'token-page' | 'refresh';
   endpointKey: string;
   method: string;
   host: string;
   path: string;
   contentType: string;
+  redirect?: 'follow' | 'manual';
   inputBindings: Array<{
     inputName: string;
     target: 'body' | 'header' | 'query';

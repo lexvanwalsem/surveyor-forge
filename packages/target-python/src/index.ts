@@ -54,13 +54,54 @@ function generateRuntimePy(): string {
   return `"""Self-contained runtime for Surveyor Forge generated Python SDKs (requires httpx)."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import html
 import json
 import re
+import struct
 import time
 from typing import Any, Callable, Iterator
 from urllib.parse import quote
 
 import httpx
+
+
+def generate_totp(secret: str, period: int = 30, digits: int = 6, timestamp: float | None = None) -> str:
+    """Zero-dependency RFC 6238 TOTP code generator using Python stdlib."""
+    normalized = re.sub(r"[\\s\\-=]+", "", secret).upper()
+    if not normalized:
+        raise AuthError("TOTP secret must not be empty.")
+    padding = "=" * ((8 - len(normalized) % 8) % 8)
+    key = base64.b32decode(normalized + padding, casefold=True)
+    counter = int((time.time() if timestamp is None else timestamp) // period)
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
+    return str(code % (10 ** digits)).zfill(digits)
+
+
+def extract_html_input(markup: str, name: str) -> str | None:
+    name_re = re.compile(rf'\\bname\\s*=\\s*(?:"{re.escape(name)}"|\\'{re.escape(name)}\\'|{re.escape(name)}(?=[\\s>/]))', re.I)
+    val_re = re.compile(r'\\bvalue\\s*=\\s*(?:"([^"]*)"|\\'([^\\']*)\\'|([^\\s>/]+))', re.I)
+    for tag in re.findall(r"<input\\b[^>]*>", markup, re.I):
+        if name_re.search(tag):
+            match = val_re.search(tag)
+            if match:
+                return html.unescape(match.group(1) or match.group(2) or match.group(3) or "")
+    return None
+
+
+def extract_html_meta(markup: str, name: str) -> str | None:
+    name_re = re.compile(rf'\\b(?:name|property)\\s*=\\s*(?:"{re.escape(name)}"|\\'{re.escape(name)}\\'|{re.escape(name)}(?=[\\s>/]))', re.I)
+    content_re = re.compile(r'\\bcontent\\s*=\\s*(?:"([^"]*)"|\\'([^\\']*)\\'|([^\\s>/]+))', re.I)
+    for tag in re.findall(r"<meta\\b[^>]*>", markup, re.I):
+        if name_re.search(tag):
+            match = content_re.search(tag)
+            if match:
+                return html.unescape(match.group(1) or match.group(2) or match.group(3) or "")
+    return None
 
 
 class ApiError(Exception):
@@ -215,48 +256,80 @@ class LoginFlowAuth(AuthAdapter):
         http: httpx.Client,
         base_url: str,
         otp_provider: Callable[[], str] | None = None,
+        totp_secret: str | None = None,
     ) -> None:
         self._recipe = recipe
         self._credentials = credentials
         self._http = http
         self._base_url = base_url.rstrip("/")
         self._otp_provider = otp_provider
+        self._totp_secret = totp_secret
         self._bearer: str | None = None
         self._refresh: str | None = None
         self._csrf: str | None = None
         self._cookies: dict[str, str] = {}
+        self._form_fields: dict[str, str] = {}
         self._authenticated = False
+
+    def _resolve_totp_secret(self) -> str | None:
+        secret = self._totp_secret or self._credentials.get("totpSecret")
+        return secret.strip() if secret and secret.strip() else None
 
     def _run_step(self, step: dict[str, Any]) -> None:
         body: dict[str, Any] = dict(step.get("staticBody") or {})
+        if step["method"] not in ("GET", "HEAD"):
+            for fk, fv in self._form_fields.items():
+                body.setdefault(fk, fv)
         headers: dict[str, str] = {}
         query: dict[str, Any] = {}
-        if self._bearer and step.get("role") != "login":
+        if self._bearer and step.get("role") not in ("login", "csrf"):
             headers["authorization"] = f"Bearer {self._bearer}"
         if self._cookies:
             headers["cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
         for binding in step.get("inputBindings", []):
             name = binding["inputName"]
             value = self._credentials.get(name)
-            if not value and name == "otpCode" and self._otp_provider:
-                value = self._otp_provider()
+            if not value and name == "otpCode":
+                if self._otp_provider:
+                    value = self._otp_provider()
+                else:
+                    secret = self._resolve_totp_secret()
+                    if secret:
+                        value = generate_totp(secret)
             if not value:
                 raise AuthError(f'Missing required auth input "{name}" for step "{step.get("name")}"')
             target, loc = binding["target"], binding["location"]
             if target == "body":
-                write_json_path(body, loc, value)
+                if "x-www-form-urlencoded" in (step.get("contentType") or ""):
+                    body[re.sub(r"^\\$\\.?", "", loc)] = value
+                else:
+                    write_json_path(body, loc, value)
             elif target == "header":
                 headers[loc.lower()] = value
             elif target == "query":
                 query[loc] = value
 
         url = f"{self._base_url}{step['path']}"
-        res = self._http.request(step["method"], url, headers=headers, params=query, json=body if step["method"] not in ("GET", "HEAD") else None)
-        if res.status_code < 200 or res.status_code >= 300:
+        is_manual_redirect = step.get("redirect") == "manual"
+        content_type = step.get("contentType") or "application/json"
+        req_kwargs: dict[str, Any] = {"headers": headers, "params": query, "follow_redirects": not is_manual_redirect}
+        if step["method"] not in ("GET", "HEAD"):
+            if "x-www-form-urlencoded" in content_type:
+                req_kwargs["data"] = {k: str(v) for k, v in body.items()}
+            else:
+                req_kwargs["json"] = body
+        res = self._http.request(step["method"], url, **req_kwargs)
+        max_ok = 400 if is_manual_redirect else 300
+        if res.status_code < 200 or res.status_code >= max_ok:
             raise AuthError(f'Auth step "{step.get("name")}" failed with HTTP {res.status_code}')
         for k, v in res.cookies.items():
             self._cookies[k] = v
-        parsed = res.json() if res.text else {}
+        parsed: Any = {}
+        try:
+            if res.text:
+                parsed = res.json()
+        except Exception:
+            parsed = {}
         for ext in step.get("extractors", []):
             src, frm, tgt = ext["source"], ext["from"], ext["target"]
             val = None
@@ -266,12 +339,18 @@ class LoginFlowAuth(AuthAdapter):
                 val = self._cookies.get(frm)
             elif src == "header":
                 val = res.headers.get(frm)
+            elif src == "html-input":
+                val = extract_html_input(res.text, frm)
+            elif src == "html-meta":
+                val = extract_html_meta(res.text, frm)
             if not val:
                 continue
             if tgt == "bearer-token":
                 self._bearer = str(val)
             elif tgt == "refresh-token":
                 self._refresh = str(val)
+            elif tgt == "form-field":
+                self._form_fields[ext.get("targetName") or frm] = str(val)
             elif tgt == "csrf-header":
                 self._csrf = str(val)
         csrf_cookie = self._recipe.get("csrfCookie")
@@ -279,9 +358,10 @@ class LoginFlowAuth(AuthAdapter):
             self._csrf = self._cookies[csrf_cookie]
 
     def _authenticate(self) -> None:
-        steps = [s for s in self._recipe.get("steps", []) if s.get("role") in ("login", "otp")]
+        steps = [s for s in self._recipe.get("steps", []) if s.get("role") in ("csrf", "login", "otp", "token-page")]
         if not steps:
-            raise AuthError("Auth recipe contains no login or OTP steps.")
+            raise AuthError("Auth recipe contains no executable auth steps.")
+        self._form_fields.clear()
         for step in steps:
             self._run_step(step)
         self._authenticated = True
@@ -303,7 +383,7 @@ class LoginFlowAuth(AuthAdapter):
 
     def on_unauthorized(self) -> bool:
         has_otp = any(s.get("role") == "otp" for s in self._recipe.get("steps", []))
-        if has_otp and not self._otp_provider:
+        if has_otp and not self._otp_provider and not self._resolve_totp_secret():
             return False
         self._bearer = None
         self._authenticate()
@@ -555,6 +635,8 @@ function generateClientPy(blueprint: Blueprint): string {
             role: s.role,
             method: s.method,
             path: s.path,
+            contentType: s.contentType,
+            ...(s.redirect ? { redirect: s.redirect } : {}),
             inputBindings: s.inputBindings,
             staticBody: s.staticBody ?? null,
             extractors: s.extractors,
@@ -693,7 +775,14 @@ function generateClientPy(blueprint: Blueprint): string {
   lines.push('    otp_provider: Callable[[], str] | None = None,');
   lines.push(') -> AuthAdapter:');
   lines.push('    source = os.environ if env is None else env');
-  if (primaryAuth && primaryAuth.steps.length > 0) {
+  const executableLogin = Boolean(
+    primaryAuth &&
+    primaryAuth.steps.some((s) => s.role === 'login' || s.role === 'otp') &&
+    primaryAuth.steps.some((s) => s.extractors.length > 0),
+  );
+  if (executableLogin && primaryAuth) {
+    const hasOtpStep = primaryAuth.steps.some((s) => s.role === 'otp');
+    const totpEnvVar = primaryAuth.requiredInputs.find((i) => i.name === 'totpSecret')?.envVar ?? `${envPrefix}_TOTP_SECRET`;
     const creds = primaryAuth.requiredInputs
       .map((i) => `            ${JSON.stringify(i.name)}: source.get(${JSON.stringify(i.envVar)}),`)
       .join('\n');
@@ -703,12 +792,14 @@ function generateClientPy(blueprint: Blueprint): string {
     lines.push('        http=httpx.Client(timeout=30.0),');
     lines.push('        base_url=base_url or DEFAULT_BASE_URL,');
     lines.push('        otp_provider=otp_provider,');
+    if (hasOtpStep) lines.push(`        totp_secret=source.get(${JSON.stringify(totpEnvVar)}),`);
     lines.push('        credentials={');
     lines.push(creds);
     lines.push('        },');
     lines.push('    )');
   } else if (blueprint.auth.strategy === 'bearer-static' || blueprint.auth.strategy === 'mixed') {
-    lines.push(`    return BearerAuth(source.get(${JSON.stringify(blueprint.auth.requiredInputs[0]?.envVar ?? `${envPrefix}_BEARER_TOKEN`)}, ""))`);
+    const tokenEnv = blueprint.auth.requiredInputs.find((i) => i.name === 'bearerToken')?.envVar ?? blueprint.auth.requiredInputs[0]?.envVar ?? `${envPrefix}_BEARER_TOKEN`;
+    lines.push(`    return BearerAuth(source.get(${JSON.stringify(tokenEnv)}, ""))`);
   } else if (blueprint.auth.strategy === 'api-key-header') {
     const inp = blueprint.auth.requiredInputs[0];
     lines.push(`    return ApiKeyAuth(${JSON.stringify(inp?.location ?? 'x-api-key')}, source.get(${JSON.stringify(inp?.envVar ?? `${envPrefix}_API_KEY`)}, ""))`);
