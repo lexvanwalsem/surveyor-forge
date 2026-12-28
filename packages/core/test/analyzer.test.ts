@@ -133,3 +133,34 @@ test('buildBlueprint applies overrides and supports legacy pre-v1 Surveyor expor
   assert.equal(bp.endpoints[0].path, '/items/{sku}');
   assert.ok(bp.warnings.some((w) => w.code === 'LEGACY_EXPORT'));
 });
+
+test('buildBlueprint filters static assets by default and keeps them with includeStaticAssets: true', () => {
+  const recording = {
+    schemaVersion: 1,
+    endpoints: {
+      'GET app.example.com/api/data': {
+        key: 'GET app.example.com/api/data',
+        method: 'GET', host: 'app.example.com', path: '/api/data', type: 'Fetch',
+        count: 2, statuses: { '200': 2 }, timeSum: 40, timeMax: 25, query: {}, req: null, res: null,
+      },
+      'GET cdn.example.com/app.js': {
+        key: 'GET cdn.example.com/app.js',
+        method: 'GET', host: 'cdn.example.com', path: '/app.js', type: 'Script',
+        count: 1, statuses: { '200': 1 }, timeSum: 10, timeMax: 10, query: {}, req: null, res: null,
+      },
+      'GET cdn.example.com/logo.png': {
+        key: 'GET cdn.example.com/logo.png',
+        method: 'GET', host: 'cdn.example.com', path: '/logo.png', type: 'Image',
+        count: 1, statuses: { '200': 1 }, timeSum: 8, timeMax: 8, query: {}, req: null, res: null,
+      },
+    },
+  };
+
+  const apiOnly = buildBlueprint(recording);
+  assert.equal(apiOnly.endpoints.length, 1);
+  assert.equal(apiOnly.source.filteredStaticEndpoints, 2);
+
+  const withAssets = buildBlueprint(recording, { includeStaticAssets: true });
+  assert.equal(withAssets.endpoints.length, 3);
+  assert.equal(withAssets.source.filteredStaticEndpoints, undefined);
+});
