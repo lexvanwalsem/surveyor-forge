@@ -7,6 +7,7 @@ export * from './analyzer/endpoint-analyzer.js';
 export * from './analyzer/auth-analyzer.js';
 export * from './analyzer/flow-analyzer.js';
 export * from './analyzer/blueprint-builder.js';
+export * from './analyzer/diff.js';
 export * from './reports/markdown-reporter.js';
 export * from './target.js';
 export * from './util.js';

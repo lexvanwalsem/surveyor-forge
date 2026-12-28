@@ -1,8 +1,8 @@
 <h1 align="center">Surveyor Forge</h1>
 
 <p align="center">
-  <b>Turn <a href="https://github.com/lexvanwalsem/surveyor">Surveyor</a> API recordings into transparent blueprints, auth recipes, and typed API clients.</b><br>
-  Inspect how an undocumented API actually authenticates, paginates, and passes data between calls — then generate a ready-to-use SDK.
+  <b>Turn <a href="https://github.com/lexvanwalsem/surveyor">Surveyor</a> API recordings into transparent blueprints, auth recipes, MCP servers, OpenAPI specs, and typed SDKs.</b><br>
+  Inspect how an undocumented API actually authenticates, paginates, and passes data between calls — then generate ready-to-use integrations for TypeScript, Python, OpenAPI, and AI agents.
 </p>
 
 <p align="center">
@@ -25,10 +25,15 @@ Surveyor JSON (v1 or legacy)
    Service Blueprint IR        ── confidence scores, evidence traces & honest gaps
           ├── BLUEPRINT.md     ── endpoints, schemas, pagination, rate limits & flows
           ├── AUTH.md          ── detected login/CSRF/OTP flow & required env vars
+          ├── diff / verify    ── detect API drift & smoke-test live endpoints
+          ├── ui               ── local web UI for reviewing & previewing overrides
           └── overrides.json   ── your renames and fixes, never clobbered
           │
-          ▼  Target Emitter + Runtime Adapters
-   Typed API Client            ── hybrid (@surveyor-forge/runtime) or --standalone
+          ▼  Target Emitters + Runtime Adapters
+   ├── TypeScript SDK (--target ts [--standalone])
+   ├── MCP Server     (--target mcp [--standalone])  ── for AI agents
+   ├── OpenAPI 3.1    (--target openapi)             ── with x-surveyor-* extensions
+   └── Python SDK     (--target python)              ── httpx + TypedDicts
 ```
 
 ## What you get
@@ -36,20 +41,26 @@ Surveyor JSON (v1 or legacy)
 - **Semantic path parameters**: resolves repeated `{id}` segments (`/api/tenants/{id}/tickets/{id}` → `/api/tenants/{tenantId}/tickets/{ticketId}`).
 - **Typed schemas with presence tracking**: infers optional vs. required fields, nullability, and flags truncated samples.
 - **Protocol detection**: handles REST, form-encoded requests, JSON-RPC 2.0, Odoo `call_kw`, and GraphQL.
-- **Auth Recipe Engine**: detects `login-token-exchange`, `login-cookie-session`, `otp-2step`, `oauth2-token`, `cookie-csrf`, `bearer-static`, and `api-key-header` — reporting exact inputs, env vars, extractors, refresh strategy, and any missing pieces (`gaps`).
-- **Auto-pagination & rate limits**: detects `page`, `offset`, `cursor`, and `Link` `rel="next"` pagination and generates async iterator helpers (`*All()`).
+- **Auth Recipe Engine**: detects `login-token-exchange`, `login-cookie-session`, `otp-2step`, `oauth2-token`, `cookie-csrf`, `bearer-static`, and `api-key-header` — reporting exact inputs, env vars, extractors, refresh strategy, and honest `gaps`.
+- **Browser-assisted auth**: pluggable `browserSessionAuth` with built-in providers for local Surveyor `localSession` exports, Playwright `storageState()` callbacks, and live Chrome DevTools Protocol (`Network.getCookies`).
+- **Auto-pagination & rate limits**: detects `page`, `offset`, `cursor`, and `Link` `rel="next"` pagination and generates async iterator / generator helpers (`*All()` / `*_all()`).
 - **Multi-step flows**: turns recorded steps and data-flow chains into typed workflow functions with explicit confidence levels (`high`, `medium`, `heuristic`).
-- **Safe regeneration**: user extensions live in `custom/overrides.ts`, `index.ts`, and `.env.example`, which are preserved when regenerating from a newer recording.
+- **Live verify & API drift diff**: smoke-test read-only endpoints against a live API (with optional `--local-session` and `--allow-mutations`) and diff two recordings to catch breaking changes.
+- **Local Blueprint review UI**: run `surveyor-forge ui` to inspect auth, endpoints, flows, warnings, and preview overrides live in the browser.
+- **Safe regeneration**: user extensions live in `custom/overrides.ts` / `overrides.py`, `index.ts` / `__init__.py`, and `.env.example`, which are preserved across regenerations.
 - **Zero runtime dependencies**: requires only Node.js 20+ (native `fetch`).
 
 ## Packages
 
 | Package | Role |
 |---|---|
-| [`packages/core`](packages/core) (`@surveyor-forge/core`) | Input adapters, analyzers, Auth Recipe Engine, Blueprint IR with `Trace` provenance, overrides, Markdown reporters (`BLUEPRINT.md`, `AUTH.md`), and `TargetRegistry`. |
-| [`packages/runtime`](packages/runtime) (`@surveyor-forge/runtime`) | Pluggable `FetchTransport` (timeouts, `429`/`503` retry with `Retry-After`), `AuthAdapter` (`bearerAuth`, `apiKeyAuth`, `cookieSessionAuth`, `loginFlowAuth`, `compositeAuth`), `ProtocolAdapter` (REST, Form, JSON-RPC, Odoo RPC, GraphQL), and `paginate`. |
-| [`packages/target-ts`](packages/target-ts) (`@surveyor-forge/target-ts`) | TypeScript/ESM SDK target supporting both **hybrid** mode and zero-dependency **`--standalone`** mode. |
-| [`packages/cli`](packages/cli) (`@surveyor-forge/cli`) | CLI commands: `analyze`, `inspect`, `generate`, and `targets`. |
+| [`packages/core`](packages/core) (`@surveyor-forge/core`) | Input adapters, analyzers, Auth Recipe Engine, Blueprint IR with `Trace` provenance, Blueprint diff engine (`diffBlueprints`), overrides, Markdown reporters, and `TargetRegistry`. |
+| [`packages/runtime`](packages/runtime) (`@surveyor-forge/runtime`) | Pluggable `FetchTransport`, `AuthAdapter` (`bearerAuth`, `apiKeyAuth`, `cookieSessionAuth`, `loginFlowAuth`, `browserSessionAuth`, `compositeAuth`), `ProtocolAdapter` (REST, Form, JSON-RPC, Odoo RPC, GraphQL), and `paginate`. |
+| [`packages/target-ts`](packages/target-ts) (`@surveyor-forge/target-ts`) | TypeScript/ESM SDK target supporting **hybrid** and zero-dependency **`--standalone`** modes. |
+| [`packages/target-mcp`](packages/target-mcp) (`@surveyor-forge/target-mcp`) | Zero-dependency stdio MCP server target (JSON-RPC 2.0 `2024-11-05`) with mutation safety guard (`SURVEYOR_FORGE_ALLOW_MUTATIONS`). |
+| [`packages/target-openapi`](packages/target-openapi) (`@surveyor-forge/target-openapi`) | OpenAPI 3.1.0 specification target with `x-surveyor-auth-recipe`, `x-surveyor-flows`, `x-surveyor-pagination`, and confidence metadata. |
+| [`packages/target-python`](packages/target-python) (`@surveyor-forge/target-python`) | Typed Python 3.10+ SDK target (`httpx`, `TypedDict`, auth/protocol/pagination runtime, and flows). |
+| [`packages/cli`](packages/cli) (`@surveyor-forge/cli`) | CLI commands: `analyze`, `inspect`, `generate`, `verify`, `diff`, `ui`, and `targets`. |
 
 ## Quick Start
 
@@ -63,60 +74,44 @@ npm run build
 npm test
 ```
 
-### 1. Analyze a Surveyor recording
+### Common commands
 
 ```sh
+# List available generator targets
+node packages/cli/dist/src/bin.js targets
+
+# 1. Analyze a Surveyor recording into blueprint.json + BLUEPRINT.md + AUTH.md
 node packages/cli/dist/src/bin.js analyze examples/helpdesk-rest.json --out ./tmp/helpdesk-bp --name helpdesk
-```
 
-This writes `blueprint.json`, `BLUEPRINT.md`, `AUTH.md`, and `blueprint.overrides.example.json`.
-
-### 2. Inspect details
-
-```sh
-# See the detected authentication flow, required env vars, and gaps
+# 2. Inspect details in the terminal or launch the local review UI
 node packages/cli/dist/src/bin.js inspect ./tmp/helpdesk-bp/blueprint.json --section auth
-
-# Inspect inferred endpoints, flows, or warnings
-node packages/cli/dist/src/bin.js inspect ./tmp/helpdesk-bp/blueprint.json --section endpoints
 node packages/cli/dist/src/bin.js inspect ./tmp/helpdesk-bp/blueprint.json --section flows
-node packages/cli/dist/src/bin.js inspect ./tmp/helpdesk-bp/blueprint.json --endpoint close --json
+node packages/cli/dist/src/bin.js ui ./tmp/helpdesk-bp/blueprint.json --port 4177
+
+# 3. Generate integrations for any target
+node packages/cli/dist/src/bin.js generate ./tmp/helpdesk-bp/blueprint.json --target ts --standalone --out ./tmp/helpdesk-ts
+node packages/cli/dist/src/bin.js generate ./tmp/helpdesk-bp/blueprint.json --target mcp --standalone --out ./tmp/helpdesk-mcp
+node packages/cli/dist/src/bin.js generate ./tmp/helpdesk-bp/blueprint.json --target openapi --out ./tmp/helpdesk-openapi
+node packages/cli/dist/src/bin.js generate ./tmp/helpdesk-bp/blueprint.json --target python --out ./tmp/helpdesk-python
+
+# 4. Verify live endpoints & detect API drift between recordings
+node packages/cli/dist/src/bin.js verify ./tmp/helpdesk-bp/blueprint.json --base-url https://api.example.com --env .env.local
+node packages/cli/dist/src/bin.js diff old-blueprint.json new-blueprint.json --out diff.md --fail-on-breaking
 ```
 
-### 3. Generate a typed TypeScript SDK
-
-```sh
-# Standalone (zero external dependencies, drop straight into any project)
-node packages/cli/dist/src/bin.js generate ./tmp/helpdesk-bp/blueprint.json --target ts --standalone --out ./tmp/helpdesk-sdk
-
-# Hybrid (thin generated layer on top of @surveyor-forge/runtime)
-node packages/cli/dist/src/bin.js generate ./tmp/helpdesk-bp/blueprint.json --target ts --out ./tmp/helpdesk-hybrid
-```
-
-### 4. Use the generated client
+### Using a generated TypeScript client
 
 ```ts
-import { createHelpdeskClient, createHelpdeskAuthFromEnv, loginAndCloseTicketFlow } from './tmp/helpdesk-sdk/index.js';
+import { createHelpdeskClient, createHelpdeskAuthFromEnv, loginAndCloseTicketFlow } from './tmp/helpdesk-ts/index.js';
 
-// Option A: pass credentials directly (executes login, extracts JWT + CSRF cookie, retries on 401)
 const client = createHelpdeskClient({
-  credentials: {
-    username: 'agent@helpdesk.example.com',
-    password: process.env.HELPDESK_PASSWORD,
-  },
-});
-
-// Option B: read everything from environment variables listed in AUTH.md
-const envClient = createHelpdeskClient({
   auth: createHelpdeskAuthFromEnv(process.env),
 });
 
-// Auto-paginate across all pages
 for await (const ticket of client.tickets.listAll({ pathParams: { tenantId: 12 } })) {
   console.log(ticket);
 }
 
-// Run a generated multi-step workflow
 const closed = await loginAndCloseTicketFlow(client, { tenantId: 12 });
 console.log(closed);
 ```
@@ -126,13 +121,15 @@ console.log(closed);
 Export a recording from [Surveyor](https://github.com/lexvanwalsem/surveyor) (`0.16.0+` emits `schemaVersion: 1` with query examples and optional local session/custom header capture; older pre-v1 exports are supported too):
 
 - By default, Surveyor never stores cookie or token values.
-- For local replay or testing, you can opt in to **Include local session & custom headers (local testing only)** in the Surveyor popup. Never commit exports containing `localSession` data.
+- For local replay, `verify --local-session`, or `localSessionFileProvider`, you can opt in to **Include local session & custom headers (local testing only)** in the Surveyor popup. Never commit exports containing `localSession` data.
 
-## Roadmap
+## Status
 
-- **Phase 1 (shipped)**: Blueprint IR with provenance, Auth Recipe Engine, runtime adapters, hybrid & standalone TypeScript SDK target, CLI (`analyze`, `inspect`, `generate`, `targets`).
-- **Phase 2 (planned)**: `target-mcp` (generate an MCP server per service for AI agents), `target-openapi` (OpenAPI 3.1 export), `verify` (live smoke tests against recorded endpoints), and `diff` (detect API drift between recordings).
-- **Phase 3 (planned)**: `target-python` (`httpx` SDK), browser-assisted auth adapter (Playwright/CDP for SSO/MFA), and an optional local Blueprint review UI.
+All planned core phases are implemented:
+
+- **Phase 1**: Blueprint IR with provenance, Auth Recipe Engine, runtime adapters, hybrid & standalone TypeScript SDK target, CLI (`analyze`, `inspect`, `generate`, `targets`).
+- **Phase 2**: `target-mcp`, `target-openapi`, live `verify`, and API drift `diff`.
+- **Phase 3**: `target-python`, `browserSessionAuth` (local session file, Playwright callback, CDP browser), and local Blueprint review `ui`.
 
 ## Contributing & Security
 

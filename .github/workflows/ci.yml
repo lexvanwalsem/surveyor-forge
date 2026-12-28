@@ -35,4 +35,8 @@ jobs:
           node packages/cli/dist/src/bin.js targets
           node packages/cli/dist/src/bin.js analyze examples/helpdesk-rest.json --out /tmp/sf-smoke-bp --name helpdesk
           node packages/cli/dist/src/bin.js inspect /tmp/sf-smoke-bp/blueprint.json --section auth
-          node packages/cli/dist/src/bin.js generate /tmp/sf-smoke-bp/blueprint.json --target ts --standalone --out /tmp/sf-smoke-sdk
+          node packages/cli/dist/src/bin.js generate /tmp/sf-smoke-bp/blueprint.json --target ts --standalone --out /tmp/sf-smoke-ts
+          node packages/cli/dist/src/bin.js generate /tmp/sf-smoke-bp/blueprint.json --target mcp --standalone --out /tmp/sf-smoke-mcp
+          node packages/cli/dist/src/bin.js generate /tmp/sf-smoke-bp/blueprint.json --target openapi --out /tmp/sf-smoke-openapi
+          node packages/cli/dist/src/bin.js generate /tmp/sf-smoke-bp/blueprint.json --target python --out /tmp/sf-smoke-python
+          node packages/cli/dist/src/bin.js diff examples/helpdesk-rest.json /tmp/sf-smoke-bp/blueprint.json

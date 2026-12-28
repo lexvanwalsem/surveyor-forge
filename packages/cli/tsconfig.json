@@ -6,7 +6,11 @@
   },
   "references": [
     { "path": "../core" },
-    { "path": "../target-ts" }
+    { "path": "../runtime" },
+    { "path": "../target-ts" },
+    { "path": "../target-mcp" },
+    { "path": "../target-openapi" },
+    { "path": "../target-python" }
   ],
   "include": ["src/**/*.ts", "test/**/*.ts"]
 }

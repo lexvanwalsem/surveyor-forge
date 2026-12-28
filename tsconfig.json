@@ -4,6 +4,9 @@
     { "path": "./packages/core" },
     { "path": "./packages/runtime" },
     { "path": "./packages/target-ts" },
+    { "path": "./packages/target-mcp" },
+    { "path": "./packages/target-openapi" },
+    { "path": "./packages/target-python" },
     { "path": "./packages/cli" }
   ]
 }

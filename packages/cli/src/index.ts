@@ -4,15 +4,29 @@ import { parseArgs } from 'node:util';
 import {
   TargetRegistry,
   buildBlueprint,
+  diffBlueprints,
   renderAuthMarkdown,
   renderBlueprintMarkdown,
+  renderDiffMarkdown,
   type Blueprint,
   type BlueprintOverrides,
 } from '@surveyor-forge/core';
 import { TypeScriptTarget } from '@surveyor-forge/target-ts';
+import { McpTarget } from '@surveyor-forge/target-mcp';
+import { OpenApiTarget } from '@surveyor-forge/target-openapi';
+import { PythonTarget } from '@surveyor-forge/target-python';
+import { formatVerifyReport, verifyBlueprint } from './verify.js';
+import { createUiServer } from './ui.js';
+
+export { verifyBlueprint, formatVerifyReport, loadEnvFile } from './verify.js';
+export { createUiServer } from './ui.js';
 
 export function createDefaultRegistry(): TargetRegistry {
-  return new TargetRegistry().register(new TypeScriptTarget());
+  return new TargetRegistry()
+    .register(new TypeScriptTarget())
+    .register(new McpTarget())
+    .register(new OpenApiTarget())
+    .register(new PythonTarget());
 }
 
 function loadJson(filePath: string): unknown {
@@ -22,13 +36,16 @@ function loadJson(filePath: string): unknown {
 function loadBlueprintOrRecording(
   filePath: string,
   options: { serviceName?: string; overridesPath?: string } = {},
-): Blueprint {
+): { blueprint: Blueprint; rawRecording?: unknown } {
   const raw = loadJson(filePath);
   const overrides = options.overridesPath ? (loadJson(options.overridesPath) as BlueprintOverrides) : undefined;
   if (raw && typeof raw === 'object' && (raw as Record<string, unknown>).blueprintVersion === 1) {
-    return raw as Blueprint;
+    return { blueprint: raw as Blueprint };
   }
-  return buildBlueprint(raw, { serviceName: options.serviceName, overrides });
+  return {
+    blueprint: buildBlueprint(raw, { serviceName: options.serviceName, overrides }),
+    rawRecording: raw,
+  };
 }
 
 function writeFileSafe(fullPath: string, content: string, overwrite: boolean, force: boolean): 'written' | 'skipped' {
@@ -63,12 +80,15 @@ function formatSummary(bp: Blueprint): string {
 
 function usage(): string {
   return [
-    'Surveyor Forge — turn Surveyor recordings into blueprints and typed API clients.',
+    'Surveyor Forge — turn Surveyor recordings into blueprints, auth recipes, and API clients.',
     '',
     'Commands:',
     '  analyze <input.json> [--out <dir>] [--overrides <file>] [--name <service>]',
     '  inspect <file.json> [--section summary|auth|endpoints|flows|warnings] [--endpoint <query>] [--json]',
-    '  generate <file.json> [--target ts] [--out <dir>] [--standalone] [--overrides <file>] [--name <service>] [--force]',
+    '  generate <file.json> [--target ts|mcp|openapi|python] [--out <dir>] [--standalone] [--overrides <file>] [--name <service>] [--force]',
+    '  verify <file.json> [--base-url <url>] [--env <file>] [--local-session] [--endpoint <filter>] [--allow-mutations] [--json]',
+    '  diff <old.json> <new.json> [--out <file.md>] [--json] [--fail-on-breaking]',
+    '  ui <file.json> [--port <port>] [--host 127.0.0.1]',
     '  targets',
     '',
   ].join('\n');
@@ -105,7 +125,7 @@ export async function runCli(argv: string[]): Promise<number> {
       process.stderr.write('Error: missing <input.json> path.\n');
       return 1;
     }
-    const bp = loadBlueprintOrRecording(inputPath, { serviceName: values.name, overridesPath: values.overrides });
+    const { blueprint: bp } = loadBlueprintOrRecording(inputPath, { serviceName: values.name, overridesPath: values.overrides });
     const outDir = resolve(values.out!);
     writeFileSafe(resolve(outDir, 'blueprint.json'), JSON.stringify(bp, null, 2), true, true);
     writeFileSafe(resolve(outDir, 'BLUEPRINT.md'), renderBlueprintMarkdown(bp), true, true);
@@ -138,7 +158,7 @@ export async function runCli(argv: string[]): Promise<number> {
       process.stderr.write('Error: missing <file.json> path.\n');
       return 1;
     }
-    const bp = loadBlueprintOrRecording(filePath, { serviceName: values.name, overridesPath: values.overrides });
+    const { blueprint: bp } = loadBlueprintOrRecording(filePath, { serviceName: values.name, overridesPath: values.overrides });
 
     if (values.endpoint) {
       const q = values.endpoint.toLowerCase();
@@ -224,7 +244,7 @@ export async function runCli(argv: string[]): Promise<number> {
       process.stderr.write(`Error: unknown target "${values.target}". Available: ${registry.list().map((t) => t.name).join(', ')}\n`);
       return 1;
     }
-    const bp = loadBlueprintOrRecording(filePath, { serviceName: values.name, overridesPath: values.overrides });
+    const { blueprint: bp } = loadBlueprintOrRecording(filePath, { serviceName: values.name, overridesPath: values.overrides });
     const files = target.generate(bp, { standalone: values.standalone });
     const outDir = resolve(values.out!);
     const written: string[] = [];
@@ -237,6 +257,96 @@ export async function runCli(argv: string[]): Promise<number> {
     process.stdout.write(`Generated "${bp.serviceName}" (${target.name}${values.standalone ? ', standalone' : ', hybrid'}) in ${outDir}\n`);
     for (const p of written) process.stdout.write(`  write  ${p}\n`);
     for (const p of skipped) process.stdout.write(`  skip   ${p} (preserved)\n`);
+    return 0;
+  }
+
+  if (command === 'verify') {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        'base-url': { type: 'string' },
+        env: { type: 'string' },
+        'local-session': { type: 'boolean', default: false },
+        endpoint: { type: 'string' },
+        'allow-mutations': { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
+        name: { type: 'string' },
+        overrides: { type: 'string' },
+      },
+    });
+    const filePath = positionals[0];
+    if (!filePath) {
+      process.stderr.write('Error: missing <file.json> path.\n');
+      return 1;
+    }
+    const { blueprint: bp } = loadBlueprintOrRecording(filePath, { serviceName: values.name, overridesPath: values.overrides });
+    const report = await verifyBlueprint(bp, {
+      baseUrl: values['base-url'],
+      envFile: values.env,
+      useLocalSession: values['local-session'],
+      endpointFilter: values.endpoint,
+      allowMutations: values['allow-mutations'],
+    });
+    if (values.json) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    else process.stdout.write(formatVerifyReport(report));
+    return report.failed > 0 ? 1 : 0;
+  }
+
+  if (command === 'diff') {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        out: { type: 'string' },
+        json: { type: 'boolean', default: false },
+        'fail-on-breaking': { type: 'boolean', default: false },
+      },
+    });
+    const [oldPath, newPath] = positionals;
+    if (!oldPath || !newPath) {
+      process.stderr.write('Error: usage: diff <old.json> <new.json>\n');
+      return 1;
+    }
+    const { blueprint: before } = loadBlueprintOrRecording(oldPath);
+    const { blueprint: after } = loadBlueprintOrRecording(newPath);
+    const diff = diffBlueprints(before, after);
+    const markdown = renderDiffMarkdown(diff);
+
+    if (values.out) {
+      writeFileSafe(resolve(values.out), markdown, true, true);
+    }
+    if (values.json) process.stdout.write(`${JSON.stringify(diff, null, 2)}\n`);
+    else process.stdout.write(`${markdown}\n`);
+
+    return values['fail-on-breaking'] && diff.summary.breakingChanges > 0 ? 2 : 0;
+  }
+
+  if (command === 'ui') {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        port: { type: 'string', default: '4177' },
+        host: { type: 'string', default: '127.0.0.1' },
+        name: { type: 'string' },
+        overrides: { type: 'string' },
+      },
+    });
+    const filePath = positionals[0];
+    if (!filePath) {
+      process.stderr.write('Error: missing <file.json> path.\n');
+      return 1;
+    }
+    const { blueprint, rawRecording } = loadBlueprintOrRecording(filePath, { serviceName: values.name, overridesPath: values.overrides });
+    const server = createUiServer(blueprint, { rawRecording });
+    const port = Number(values.port ?? 4177);
+    const host = values.host ?? '127.0.0.1';
+    await new Promise<void>((res) => server.listen(port, host, () => res()));
+    process.stdout.write(`Surveyor Forge UI running at http://${host}:${port}\nPress Ctrl+C to stop.\n`);
+    await new Promise<void>(() => {
+      // stay alive until interrupted
+    });
     return 0;
   }
 
