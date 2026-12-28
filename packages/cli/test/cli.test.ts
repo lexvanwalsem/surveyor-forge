@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildBlueprint } from '@surveyor-forge/core';
-import { createDefaultRegistry, createUiServer, verifyBlueprint } from '../src/index.js';
+import { createDefaultRegistry, createUiServer, parseProtocolArgs, verifyBlueprint } from '../src/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -183,7 +183,8 @@ test('createUiServer supports empty start, drag-drop /api/load, /api/preview, /a
 
   try {
     const html = await fetch(`http://127.0.0.1:${port}/`).then((r) => r.text());
-    assert.match(html, /Surveyor Forge Studio/);
+    assert.match(html, /Surveyor Forge/);
+    assert.match(html, /mpill/);
 
     // CORS & Private Network Access preflight for Surveyor Chrome extension bridge
     const preflight = await fetch(`http://127.0.0.1:${port}/api/load`, { method: 'OPTIONS' });
@@ -272,4 +273,12 @@ test('createUiServer supports empty start, drag-drop /api/load, /api/preview, /a
     webhookServer.close();
     rmSync(workDir, { recursive: true, force: true });
   }
+});
+
+test('parseProtocolArgs converts surveyor-forge:// URLs into studio CLI args', () => {
+  assert.deepEqual(parseProtocolArgs('surveyor-forge://start?no-open'), ['studio', '--no-open']);
+  assert.deepEqual(
+    parseProtocolArgs('surveyor-forge://start?port=4200&host=127.0.0.1&open=false'),
+    ['studio', '--host', '127.0.0.1', '--port', '4200', '--no-open'],
+  );
 });

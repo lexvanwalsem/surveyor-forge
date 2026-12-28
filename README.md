@@ -83,7 +83,12 @@ npm link
 ## Workflow with Surveyor (End-to-End)
 
 1. **Start Surveyor Forge Studio (1 click)**
-   - Double-click [`start-studio.cmd`](start-studio.cmd) (Windows), run `./start-studio.sh` (macOS/Linux), or simply run `surveyor-forge` (after `npm link`).
+   - **Windows desktop/Start Menu app icon**: run once to install shortcuts + `surveyor-forge://` auto-launch protocol (no admin rights needed):
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File install-windows-app.ps1
+     ```
+     Then launch **Surveyor Forge** from your Desktop/Start Menu — or let Surveyor start it automatically on click! (To remove later, run `uninstall-windows-app.ps1`.)
+   - **Or from anywhere**: double-click [`start-studio.cmd`](start-studio.cmd), run `./start-studio.sh`, or type `surveyor-forge` (after `npm link`).
    - It automatically opens `http://127.0.0.1:4177` (or focuses the already-running instance without crashing).
 2. **Record in Chrome with [Surveyor](https://github.com/lexvanwalsem/surveyor) (`0.17.0+`)**
    - Open your target web app, click **Surveyor → Record this tab**, and perform the actions you want (login, list, detail, update, etc.).

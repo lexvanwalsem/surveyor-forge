@@ -124,9 +124,23 @@ function usage(): string {
   ].join('\n');
 }
 
+export function parseProtocolArgs(rawUrl: string): string[] {
+  const parsed = new URL(rawUrl);
+  const args = ['studio'];
+  const host = parsed.searchParams.get('host');
+  const port = parsed.searchParams.get('port');
+  if (host) args.push('--host', host);
+  if (port && /^\d+$/.test(port)) args.push('--port', port);
+  if (parsed.searchParams.has('no-open') || parsed.searchParams.get('open') === 'false') {
+    args.push('--no-open');
+  }
+  return args;
+}
+
 export async function runCli(argv: string[]): Promise<number> {
-  const command = argv[0] ?? 'studio';
-  const rest = argv.length > 0 ? argv.slice(1) : [];
+  const normalizedArgv = argv[0]?.startsWith('surveyor-forge://') ? parseProtocolArgs(argv[0]) : argv;
+  const command = normalizedArgv[0] ?? 'studio';
+  const rest = normalizedArgv.length > 0 ? normalizedArgv.slice(1) : [];
   if (command === '--help' || command === '-h') {
     process.stdout.write(usage());
     return 0;
