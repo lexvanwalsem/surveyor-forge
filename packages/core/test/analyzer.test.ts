@@ -338,3 +338,105 @@ test('buildBlueprint analyzes complete 5-step ASP.NET Core login + CSRF + 302 + 
   assert.equal(apiEndpoints.length, 1);
   assert.equal(apiEndpoints[0].path, '/foys/api/v1/account/current-user');
 });
+
+test('buildBlueprint names REST view/lookup suffixes cleanly and disambiguates collisions by path segment', () => {
+  const ep = (method: string, path: string) => ({
+    key: `${method} api.example.nl${path}`,
+    method,
+    host: 'api.example.nl',
+    path,
+    type: 'Fetch',
+    count: 1,
+    statuses: { '200': 1 },
+    timeSum: 20,
+    timeMax: 20,
+    query: {},
+    resTypes: { 'application/json': 1 },
+    req: null,
+    res: null,
+  });
+
+  const bp = buildBlueprint({
+    schemaVersion: 1,
+    endpoints: {
+      'GET api.example.nl/competition/management-api/v1/disciplines/lookup': ep('GET', '/competition/management-api/v1/disciplines/lookup'),
+      'GET api.example.nl/finance/management-api/v1/background-jobs/last': ep('GET', '/finance/management-api/v1/background-jobs/last'),
+      'GET api.example.nl/finance/foys-api/invoices/types': ep('GET', '/finance/foys-api/invoices/types'),
+      'GET api.example.nl/foys/api/v1/management/lookups/seasons': ep('GET', '/foys/api/v1/management/lookups/seasons'),
+      'GET api.example.nl/foys/api/v1/management/dashboard/configuration': ep('GET', '/foys/api/v1/management/dashboard/configuration'),
+      'GET api.example.nl/competition/management-api/v1/seasons': ep('GET', '/competition/management-api/v1/seasons'),
+      'GET api.example.nl/finance/management-api/v1/seasons': ep('GET', '/finance/management-api/v1/seasons'),
+    },
+  });
+
+  const ids = new Set(bp.endpoints.map((e) => e.id));
+  assert.ok(ids.has('disciplines.lookup'));
+  assert.ok(ids.has('backgroundJobs.last'));
+  assert.ok(ids.has('invoices.types'));
+  assert.ok(ids.has('seasons.lookup'));
+  assert.ok(ids.has('dashboard.configuration'));
+  assert.ok(ids.has('seasons.list'));
+  assert.ok(ids.has('seasons.listFinance'));
+  assert.ok(!ids.has('seasons.list2'));
+});
+
+test('buildBlueprint prunes unlinked detected GET bursts, remaps indices, and deduplicates repeated flows', () => {
+  const mkEp = (method: string, path: string) => ({
+    key: `${method} api.example.nl${path}`,
+    method,
+    host: 'api.example.nl',
+    path,
+    type: 'Fetch',
+    count: 2,
+    statuses: { '200': 2 },
+    timeSum: 40,
+    timeMax: 20,
+    query: {},
+    resTypes: { 'application/json': 2 },
+    req: null,
+    res: null,
+  });
+
+  const recording = {
+    schemaVersion: 1,
+    endpoints: {
+      'GET api.example.nl/v1/noise-a': mkEp('GET', '/v1/noise-a'),
+      'GET api.example.nl/v1/noise-b': mkEp('GET', '/v1/noise-b'),
+      'GET api.example.nl/v1/teams': mkEp('GET', '/v1/teams'),
+      'GET api.example.nl/v1/teams/{id}': mkEp('GET', '/v1/teams/{id}'),
+    },
+    steps: [],
+    navs: [],
+    calls: [
+      // Burst 1: unlinked parallel GETs -> must emit 0 flows
+      { n: 1, at: 1000, s: 990, step: null, key: 'GET api.example.nl/v1/noise-a', status: 200, timeMs: 10, type: 'Fetch' },
+      { n: 2, at: 1050, s: 1010, step: null, key: 'GET api.example.nl/v1/noise-b', status: 200, timeMs: 40, type: 'Fetch' },
+      // Burst 2: mixed noise + chained producer -> consumer
+      { n: 3, at: 5000, s: 4990, step: null, key: 'GET api.example.nl/v1/noise-a', status: 200, timeMs: 10, type: 'Fetch' },
+      { n: 4, at: 5100, s: 5050, step: null, key: 'GET api.example.nl/v1/teams', status: 200, timeMs: 50, type: 'Fetch' },
+      { n: 5, at: 5200, s: 5150, step: null, key: 'GET api.example.nl/v1/teams/{id}', status: 200, timeMs: 50, type: 'Fetch' },
+      { n: 6, at: 5250, s: 5210, step: null, key: 'GET api.example.nl/v1/noise-b', status: 200, timeMs: 40, type: 'Fetch' },
+      // Burst 3: identical detected flow -> must deduplicate
+      { n: 7, at: 10100, s: 10050, step: null, key: 'GET api.example.nl/v1/teams', status: 200, timeMs: 50, type: 'Fetch' },
+      { n: 8, at: 10200, s: 10150, step: null, key: 'GET api.example.nl/v1/teams/{id}', status: 200, timeMs: 50, type: 'Fetch' },
+    ],
+    chains: [
+      {
+        from: { key: 'GET api.example.nl/v1/teams', path: '$.items[].id' },
+        to: { key: 'GET api.example.nl/v1/teams/{id}', where: 'path' },
+        count: 2,
+        example: '42',
+        pairs: [[4, 5], [7, 8]],
+      },
+    ],
+  };
+
+  const bp = buildBlueprint(recording);
+  assert.equal(bp.flows.length, 1);
+  assert.equal(bp.flows[0].calls.length, 2);
+  assert.equal(bp.flows[0].calls[0].path, '/v1/teams');
+  assert.equal(bp.flows[0].calls[0].index, 0);
+  assert.equal(bp.flows[0].calls[1].path, '/v1/teams/{teamId}');
+  assert.equal(bp.flows[0].calls[1].index, 1);
+  assert.equal(bp.flows[0].calls[1].bindings[0].fromCallIndex, 0);
+});
