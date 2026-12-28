@@ -11,6 +11,10 @@
   "types": "./dist/src/index.d.ts",
   "dependencies": {
     "@surveyor-forge/core": "*",
-    "@surveyor-forge/target-ts": "*"
+    "@surveyor-forge/runtime": "*",
+    "@surveyor-forge/target-ts": "*",
+    "@surveyor-forge/target-mcp": "*",
+    "@surveyor-forge/target-openapi": "*",
+    "@surveyor-forge/target-python": "*"
   }
 }
