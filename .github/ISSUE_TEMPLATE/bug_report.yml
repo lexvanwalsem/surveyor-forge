@@ -1,0 +1,35 @@
+name: Bug report
+description: Report a bug in analysis, runtime adapters, code generation, or the CLI.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! **Do not attach recordings, exports, `.env` files, or fixtures that contain personal data or real credentials.**
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear summary of what went wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Commands run, flags passed, and minimal sanitized input if applicable.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Node.js version and OS
+      placeholder: e.g. Node 22.12.0, Windows 11 / Ubuntu 24.04
+    validations:
+      required: true

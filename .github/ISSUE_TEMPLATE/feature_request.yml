@@ -1,0 +1,30 @@
+name: Feature request
+description: Propose a new analyzer capability, runtime adapter, generator target, or CLI command.
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Core analyzer / Blueprint IR
+        - Runtime adapter (auth / protocol / transport / pagination)
+        - New generator target (e.g. MCP, OpenAPI, Python)
+        - CLI
+        - Documentation / examples
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design
+      description: How should it work from a user or contributor perspective?
+    validations:
+      required: true
