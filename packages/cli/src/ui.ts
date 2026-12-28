@@ -4,7 +4,7 @@ import { buildOpenApiSpec } from '@surveyor-forge/target-openapi';
 import { buildMcpClientConfig, pushToWebhook, writeFilesToDirectory } from './destinations.js';
 import { verifyBlueprint } from './verify.js';
 
-export const UI_VERSION = '0.3.2';
+export const UI_VERSION = '0.4.0';
 
 const LOGO_SVG = encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3fd69c"/><stop offset="1" stop-color="#1b8a56"/></linearGradient><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbbf24"/><stop offset="1" stop-color="#d97706"/></linearGradient></defs><g fill="none" stroke="url(#g)" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"><path d="M58 10 C92 8 120 34 116 68 C112 100 80 120 50 112 C22 104 8 78 14 50 C20 24 36 12 58 10Z"/><path d="M72 28 C94 28 106 48 102 68 C98 88 78 100 58 94 C38 88 30 68 38 52 C44 38 56 28 72 28Z"/></g><path d="M71 42 L73.6 48.4 L80 51 L73.6 53.6 L71 60 L68.4 53.6 L62 51 L68.4 48.4 Z" fill="#f59e0b"/><path d="M50 64 H88 V70 C88 74 84 76 79 77 L81 84 H87 V89 H55 V84 H61 L63 77 C56 76 50 71 46 66 C48 64.6 49 64 50 64 Z" fill="url(#f)"/></svg>`,
@@ -1314,6 +1314,7 @@ function renderRight() {
           const res = await fetch('/api/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ baseUrl: verifyBaseUrl, useLocalSession: verifyLocalSession, allowMutations: verifyAllowMutations }) });
           if (!res.ok) { status.textContent = 'Verify failed'; return; }
           verifyReport = await res.json();
+          void syncIfStale();
           render();
         } }, 'Run verification'),
         status
@@ -1348,14 +1349,42 @@ function render() {
   renderRight();
 }
 
+let lastRevision = -1;
+
+async function syncIfStale() {
+  try {
+    const hRes = await fetch('/api/health');
+    if (!hRes.ok) return;
+    const h = await hRes.json();
+    if (typeof h.blueprintRevision === 'number' && h.blueprintRevision !== lastRevision) {
+      lastRevision = h.blueprintRevision;
+      if (h.endpointCount > 0 || h.serviceName) {
+        const bpRes = await fetch('/api/blueprint');
+        if (bpRes.ok) setBlueprint(await bpRes.json());
+      }
+    }
+  } catch { /* ignore transient disconnect */ }
+}
+
 if (typeof EventSource !== 'undefined') {
   const es = new EventSource('/api/events');
-  es.addEventListener('blueprint', async () => {
+  es.addEventListener('blueprint', async (ev) => {
+    try {
+      const info = JSON.parse(ev.data || '{}');
+      if (typeof info.revision === 'number') lastRevision = info.revision;
+    } catch { /* ignore */ }
     const res = await fetch('/api/blueprint');
     if (res.ok) setBlueprint(await res.json());
   });
+  es.addEventListener('open', () => { void syncIfStale(); });
 }
 
+window.addEventListener('focus', () => { void syncIfStale(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void syncIfStale(); });
+
+fetch('/api/health').then((r) => r.ok ? r.json() : null).then((h) => {
+  if (h && typeof h.blueprintRevision === 'number') lastRevision = h.blueprintRevision;
+});
 fetch('/api/blueprint').then((r) => r.ok ? r.json() : null).then((bp) => setBlueprint(bp));
 </script>
 </body>
@@ -1377,10 +1406,11 @@ export function createUiServer(
 ): Server {
   let current: Blueprint | null = initialBlueprint;
   let rawRecording: unknown = options.rawRecording;
+  let blueprintRevision = initialBlueprint ? 1 : 0;
   const sseClients = new Set<ServerResponse>();
 
   const broadcastBlueprint = (bp: Blueprint) => {
-    const msg = `event: blueprint\ndata: ${JSON.stringify({ serviceName: bp.serviceName, endpoints: bp.endpoints.length })}\n\n`;
+    const msg = `event: blueprint\ndata: ${JSON.stringify({ serviceName: bp.serviceName, endpoints: bp.endpoints.length, revision: blueprintRevision })}\n\n`;
     for (const client of sseClients) {
       try { client.write(msg); } catch { sseClients.delete(client); }
     }
@@ -1415,7 +1445,13 @@ export function createUiServer(
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/health') {
-      sendJson(res, 200, { ok: true, uiVersion: UI_VERSION, serviceName: current?.serviceName ?? null });
+      sendJson(res, 200, {
+        ok: true,
+        uiVersion: UI_VERSION,
+        serviceName: current?.serviceName ?? null,
+        blueprintRevision,
+        endpointCount: current?.endpoints.length ?? 0,
+      });
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/blueprint') {
@@ -1439,6 +1475,7 @@ export function createUiServer(
             rawRecording = parsed;
             current = buildBlueprint(parsed);
           }
+          blueprintRevision++;
           broadcastBlueprint(current);
           sendJson(res, 200, current);
         } catch (err) {
@@ -1470,6 +1507,7 @@ export function createUiServer(
             }
             current = next;
           }
+          blueprintRevision++;
           sendJson(res, 200, current);
         } catch (err) {
           sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });

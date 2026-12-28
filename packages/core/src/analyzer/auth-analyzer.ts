@@ -15,21 +15,74 @@ import { findSchemaField } from './schema-analyzer.js';
 const TOKENISH_RE = /(token|key|auth|csrf|xsrf|session|secret|signature|jwt|bearer)/i;
 const NOT_TOKEN_RE = /^(content-|accept|cache-|access-control-|x-ratelimit|ratelimit|www-authenticate)/i;
 const CSRF_RE = /csrf|xsrf/i;
+const CSRF_FIELD_RE = /^(__requestverificationtoken|_csrf|csrf_?token|xsrf_?token|authenticity_?token|_token)$/i;
 const USERNAME_RE = /^(user(name)?|email|login|account|identifier|uid)$/i;
 const PASSWORD_RE = /^(pass(word|phrase)?|pwd|secret)$/i;
-const OTP_RE = /^(otp|code|totp|mfa(_?code)?|pin|token_?code|verification_?code|challenge_?code)$/i;
+const OTP_RE = /^(otp|code|totp|mfa(_?code)?|pin|token_?code|verification_?code|challenge_?code|two_?factor_?code|2fa_?code|authenticator_?code)$/i;
 const CLIENT_ID_RE = /^(client_?id|app_?id)$/i;
 const CLIENT_SECRET_RE = /^(client_?secret|app_?secret)$/i;
 const ACCESS_TOKEN_RE = /^(access_?token|id_?token|jwt|auth_?token|bearer(_?token)?|token)$/i;
 const REFRESH_TOKEN_RE = /^(refresh_?token)$/i;
 const SESSION_TOKEN_RE = /^(session_?id|session_?token|sid)$/i;
+const META_BEARER_RE = /(^|[:._-])(token|access[_-]?token|jwt|bearer)$/i;
+const META_REFRESH_RE = /refresh[_-]?token$/i;
+const REDIRECT_STATUSES = new Set(['301', '302', '303', '307', '308']);
 
-function extractStaticBody(sampleReq: unknown, boundPaths: Set<string>): Record<string, unknown> | undefined {
+function fieldLeafName(fieldKey: string): string {
+  const dot = fieldKey.lastIndexOf('.');
+  return dot >= 0 ? fieldKey.slice(dot + 1) : fieldKey;
+}
+
+function getHtmlSamples(rawEp: SurveyorEndpoint): string[] {
+  return (rawEp.samples ?? [])
+    .map((s) => s.resText)
+    .filter((t): t is string => typeof t === 'string' && t.includes('<'));
+}
+
+function findHtmlHiddenInputs(rawEp: SurveyorEndpoint): string[] {
+  const found = new Set<string>();
+  for (const html of getHtmlSamples(rawEp)) {
+    for (const m of html.matchAll(/<input\b[^>]*>/gi)) {
+      const tag = m[0];
+      const nameMatch = /\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+      const name = nameMatch ? (nameMatch[1] ?? nameMatch[2] ?? nameMatch[3] ?? '') : '';
+      if (name && CSRF_FIELD_RE.test(name)) found.add(name);
+    }
+  }
+  return [...found];
+}
+
+function findHtmlMetaTokens(rawEp: SurveyorEndpoint): Array<{ name: string; target: 'bearer-token' | 'refresh-token' }> {
+  const out: Array<{ name: string; target: 'bearer-token' | 'refresh-token' }> = [];
+  const seen = new Set<string>();
+  for (const html of getHtmlSamples(rawEp)) {
+    for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+      const tag = m[0];
+      const nameMatch = /\b(?:name|property)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+      const name = nameMatch ? (nameMatch[1] ?? nameMatch[2] ?? nameMatch[3] ?? '') : '';
+      if (!name || seen.has(name) || CSRF_RE.test(name) || /^viewport$/i.test(name)) continue;
+      if (META_REFRESH_RE.test(name)) {
+        seen.add(name);
+        out.push({ name, target: 'refresh-token' });
+      } else if (META_BEARER_RE.test(name)) {
+        seen.add(name);
+        out.push({ name, target: 'bearer-token' });
+      }
+    }
+  }
+  return out;
+}
+
+function extractStaticBody(
+  sampleReq: unknown,
+  boundPaths: Set<string>,
+  csrfFields: Set<string>,
+): Record<string, unknown> | undefined {
   if (!sampleReq || typeof sampleReq !== 'object' || Array.isArray(sampleReq)) return undefined;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(sampleReq as Record<string, unknown>)) {
     const path = `$.${k}`;
-    if (boundPaths.has(path)) continue;
+    if (boundPaths.has(path) || csrfFields.has(k) || CSRF_FIELD_RE.test(k)) continue;
     if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
       out[k] = v;
     }
@@ -43,7 +96,8 @@ function buildInputSpec(
   fieldPath: string,
   stepIndex: number,
 ): AuthInputSpec | null {
-  if (USERNAME_RE.test(fieldKey)) {
+  const leaf = fieldLeafName(fieldKey);
+  if (USERNAME_RE.test(leaf)) {
     return {
       name: 'username',
       envVar: `${envPrefix}_USERNAME`,
@@ -55,7 +109,7 @@ function buildInputSpec(
       stepIndex,
     };
   }
-  if (PASSWORD_RE.test(fieldKey)) {
+  if (PASSWORD_RE.test(leaf)) {
     return {
       name: 'password',
       envVar: `${envPrefix}_PASSWORD`,
@@ -67,7 +121,7 @@ function buildInputSpec(
       stepIndex,
     };
   }
-  if (OTP_RE.test(fieldKey)) {
+  if (OTP_RE.test(leaf)) {
     return {
       name: 'otpCode',
       envVar: `${envPrefix}_OTP_CODE`,
@@ -79,7 +133,7 @@ function buildInputSpec(
       stepIndex,
     };
   }
-  if (CLIENT_ID_RE.test(fieldKey)) {
+  if (CLIENT_ID_RE.test(leaf)) {
     return {
       name: 'clientId',
       envVar: `${envPrefix}_CLIENT_ID`,
@@ -91,7 +145,7 @@ function buildInputSpec(
       stepIndex,
     };
   }
-  if (CLIENT_SECRET_RE.test(fieldKey)) {
+  if (CLIENT_SECRET_RE.test(leaf)) {
     return {
       name: 'clientSecret',
       envVar: `${envPrefix}_CLIENT_SECRET`,
@@ -106,21 +160,53 @@ function buildInputSpec(
   return null;
 }
 
+function concretePathFromRaw(rawEp: SurveyorEndpoint): string {
+  if (!rawEp.path.includes('{')) return rawEp.path;
+  const sampleUrl = rawEp.samples?.[0]?.url;
+  if (sampleUrl) {
+    try {
+      const u = new URL(sampleUrl);
+      return u.pathname;
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  return rawEp.path;
+}
+
+function buildQueryFromRaw(rawEp: SurveyorEndpoint): string {
+  const sampleUrl = rawEp.samples?.[0]?.url;
+  if (sampleUrl) {
+    try {
+      const u = new URL(sampleUrl);
+      return u.search ? `${u.pathname}${u.search}` : u.pathname;
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  return rawEp.path;
+}
+
 function analyzeAuthStep(
   ep: EndpointSpec,
   rawEp: SurveyorEndpoint,
   envPrefix: string,
   stepIndex: number,
   chainsForHost: SurveyorChain[],
-): { step: AuthStepSpec; inputs: AuthInputSpec[] } {
+): { step: AuthStepSpec; inputs: AuthInputSpec[]; csrfFields: string[] } {
   const inputs: AuthInputSpec[] = [];
   const inputBindings: AuthStepSpec['inputBindings'] = [];
   const boundPaths = new Set<string>();
+  const csrfFields = new Set<string>();
 
   // Inspect request schema fields (top-level and one level nested e.g. params.login)
   const scanProps = (children: Record<string, { children?: Record<string, unknown> }> | undefined, prefix: string) => {
     if (!children) return;
     for (const [k, child] of Object.entries(children)) {
+      if (CSRF_FIELD_RE.test(k) || CSRF_FIELD_RE.test(fieldLeafName(k))) {
+        csrfFields.add(k);
+        continue;
+      }
       const path = `${prefix}.${k}`;
       const input = buildInputSpec(envPrefix, k, path, stepIndex);
       if (input && !inputs.some((i) => i.name === input.name)) {
@@ -176,8 +262,10 @@ function analyzeAuthStep(
     }
   }
 
-  const staticBody = extractStaticBody(ep.sampleRequest, boundPaths);
+  const staticBody = extractStaticBody(ep.sampleRequest, boundPaths, csrfFields);
   const role: AuthStepSpec['role'] = ep.authRole === 'otp' ? 'otp' : ep.authRole === 'refresh' ? 'refresh' : 'login';
+  const hasRedirect = Object.keys(rawEp.statuses ?? {}).some((s) => REDIRECT_STATUSES.has(s));
+  const stepPath = ep.method === 'POST' && ep.path.includes('{') ? concretePathFromRaw(rawEp) : ep.path;
 
   return {
     step: {
@@ -186,23 +274,158 @@ function analyzeAuthStep(
       endpointKey: ep.key,
       method: ep.method,
       host: ep.host,
-      path: ep.path,
+      path: stepPath,
       contentType: ep.requestMime ?? 'application/json',
+      ...(hasRedirect ? { redirect: 'manual' as const } : {}),
       inputBindings,
       staticBody,
       extractors,
       trace: {
         confidence: extractors.length > 0 && inputs.length > 0 ? 0.9 : 0.65,
         level: confidenceLevel(extractors.length > 0 && inputs.length > 0 ? 0.9 : 0.65),
-        reason: `Detected ${role} step with ${inputs.length} input(s) and ${extractors.length} token/cookie extractor(s).`,
+        reason: `Detected ${role} step with ${inputs.length} input(s) and ${extractors.length} token/cookie extractor(s)${hasRedirect ? ' (redirect: manual)' : ''}.`,
         evidence: [
           `Endpoint: ${ep.method} ${ep.path}`,
           ...(inputs.map((i) => `Input: ${i.name} -> ${i.location}`)),
+          ...(csrfFields.size ? [`CSRF field(s): ${[...csrfFields].join(', ')}`] : []),
+          ...(hasRedirect ? [`Redirect status(es): ${Object.keys(rawEp.statuses ?? {}).filter((s) => REDIRECT_STATUSES.has(s)).join(', ')}`] : []),
           ...(extractors.map((e) => `Extract: ${e.source}:${e.from} -> ${e.target}`)),
         ],
       },
     },
     inputs,
+    csrfFields: [...csrfFields],
+  };
+}
+
+function isExecutableAuthEndpoint(ep: EndpointSpec, raw: SurveyorEndpoint): boolean {
+  if (ep.method === 'POST' || ep.method === 'PUT') return true;
+  if (ep.method === 'GET') {
+    const returnsJsonToken = Boolean(findSchemaField(raw.res, ACCESS_TOKEN_RE) || findSchemaField(raw.res, SESSION_TOKEN_RE));
+    const setsCookies = Object.keys(raw.setCookies ?? {}).length > 0 && !ep.responseMime?.includes('text/html');
+    return returnsJsonToken || setsCookies;
+  }
+  return false;
+}
+
+function findMatchingCsrfGet(
+  postEp: EndpointSpec,
+  csrfFields: string[],
+  rawByKey: Map<string, SurveyorEndpoint>,
+  hostEndpoints: EndpointSpec[],
+): { raw: SurveyorEndpoint; fields: string[] } | undefined {
+  const candidates = hostEndpoints
+    .filter((ep) => ep.method === 'GET' && ep.host === postEp.host)
+    .map((ep) => rawByKey.get(ep.key))
+    .filter((r): r is SurveyorEndpoint => Boolean(r));
+
+  // Prefer exact path match, then any GET HTML page that declares the matching CSRF hidden input.
+  const exact = candidates.find((r) => r.path.toLowerCase() === postEp.path.toLowerCase());
+  if (exact) {
+    const hidden = findHtmlHiddenInputs(exact);
+    const matching = hidden.filter((f) => csrfFields.some((cf) => cf.toLowerCase() === f.toLowerCase()));
+    if (matching.length > 0) return { raw: exact, fields: matching };
+    return { raw: exact, fields: csrfFields };
+  }
+
+  for (const r of candidates) {
+    const hidden = findHtmlHiddenInputs(r);
+    const matching = hidden.filter((f) => csrfFields.some((cf) => cf.toLowerCase() === f.toLowerCase()));
+    if (matching.length > 0) return { raw: r, fields: matching };
+  }
+  return undefined;
+}
+
+function buildCsrfStep(
+  raw: SurveyorEndpoint,
+  csrfFields: string[],
+  label: string,
+): AuthStepSpec {
+  const extractors: AuthExtractor[] = csrfFields.map((field) => ({
+    source: 'html-input',
+    from: field,
+    target: 'form-field',
+    targetName: field,
+  }));
+  for (const cookieName of Object.keys(raw.setCookies ?? {})) {
+    extractors.push({ source: 'set-cookie', from: cookieName, target: 'cookie-jar', targetName: cookieName });
+  }
+  return {
+    name: `csrf:${label}`,
+    role: 'csrf',
+    endpointKey: raw.key,
+    method: 'GET',
+    host: raw.host,
+    path: buildQueryFromRaw(raw),
+    contentType: 'text/html',
+    inputBindings: [],
+    extractors,
+    trace: {
+      confidence: 0.9,
+      level: 'high',
+      reason: `Fetches HTML form page to extract hidden CSRF field(s): ${csrfFields.join(', ')}.`,
+      evidence: [
+        `Endpoint: GET ${raw.path}`,
+        ...csrfFields.map((f) => `Hidden input: ${f}`),
+      ],
+    },
+  };
+}
+
+function findTokenPageStep(
+  host: string,
+  hostEndpoints: EndpointSpec[],
+  rawByKey: Map<string, SurveyorEndpoint>,
+): { step: AuthStepSpec; metaNames: string[] } | undefined {
+  const candidates: Array<{ raw: SurveyorEndpoint; metas: Array<{ name: string; target: 'bearer-token' | 'refresh-token' }> }> = [];
+  for (const ep of hostEndpoints) {
+    if (ep.method !== 'GET' || ep.host !== host) continue;
+    const raw = rawByKey.get(ep.key);
+    if (!raw) continue;
+    const metas = findHtmlMetaTokens(raw);
+    if (metas.some((m) => m.target === 'bearer-token')) {
+      candidates.push({ raw, metas });
+    }
+  }
+  if (candidates.length === 0) return undefined;
+
+  // Prefer static routes without `{id}` (e.g. `/Account/`), then shortest path.
+  candidates.sort((a, b) => {
+    const aParam = a.raw.path.includes('{') ? 1 : 0;
+    const bParam = b.raw.path.includes('{') ? 1 : 0;
+    if (aParam !== bParam) return aParam - bParam;
+    return a.raw.path.length - b.raw.path.length;
+  });
+
+  const best = candidates[0];
+  const extractors: AuthExtractor[] = best.metas.map((m) => ({
+    source: 'html-meta',
+    from: m.name,
+    target: m.target,
+  }));
+  const stepPath = concretePathFromRaw(best.raw);
+  return {
+    step: {
+      name: `token-page:${stepPath}`,
+      role: 'token-page',
+      endpointKey: best.raw.key,
+      method: 'GET',
+      host,
+      path: stepPath,
+      contentType: 'text/html',
+      inputBindings: [],
+      extractors,
+      trace: {
+        confidence: 0.9,
+        level: 'high',
+        reason: `Fetches authenticated HTML page to extract embedded <meta> token(s): ${best.metas.map((m) => m.name).join(', ')}.`,
+        evidence: [
+          `Endpoint: GET ${stepPath}`,
+          ...best.metas.map((m) => `Meta tag: ${m.name} -> ${m.target}`),
+        ],
+      },
+    },
+    metaNames: best.metas.map((m) => m.name),
   };
 }
 
@@ -240,10 +463,11 @@ function analyzeHostAuth(
   const csrfHeader = [...tokenHeaders].find((h) => CSRF_RE.test(h));
   const chainsForHost = chains.filter((c) => rawByKey.get(c.from.key)?.host === host || rawByKey.get(c.to.key)?.host === host);
 
-  // Identify candidate auth endpoints
-  const loginEps = endpoints.filter((ep) => ep.authRole === 'login');
-  const otpEps = endpoints.filter((ep) => ep.authRole === 'otp');
-  const refreshEps = endpoints.filter((ep) => ep.authRole === 'refresh');
+  // Separate executable auth submit endpoints from bare HTML GET form pages (e.g. GET /Account/2fa/LoginWith2fa)
+  const loginEps = endpoints.filter((ep) => ep.authRole === 'login' && rawByKey.get(ep.key) && isExecutableAuthEndpoint(ep, rawByKey.get(ep.key)!));
+  const otpEps = endpoints.filter((ep) => ep.authRole === 'otp' && rawByKey.get(ep.key) && isExecutableAuthEndpoint(ep, rawByKey.get(ep.key)!));
+  const refreshEps = endpoints.filter((ep) => ep.authRole === 'refresh' && rawByKey.get(ep.key) && isExecutableAuthEndpoint(ep, rawByKey.get(ep.key)!));
+  const unrecordedOtpFormPage = endpoints.find((ep) => ep.authRole === 'otp' && ep.method === 'GET' && otpEps.length === 0);
 
   // Also detect login endpoints that set session cookies or return tokens even if path didn't match standard words
   if (loginEps.length === 0) {
@@ -267,7 +491,13 @@ function analyzeHostAuth(
   for (const ep of [...loginEps, ...otpEps, ...refreshEps]) {
     const raw = rawByKey.get(ep.key);
     if (!raw) continue;
-    const { step, inputs } = analyzeAuthStep(ep, raw, envPrefix, steps.length, chainsForHost);
+    const { step, inputs, csrfFields } = analyzeAuthStep(ep, raw, envPrefix, steps.length, chainsForHost);
+    if (csrfFields.length > 0 && ep.method === 'POST') {
+      const csrfSource = findMatchingCsrfGet(ep, csrfFields, rawByKey, endpoints);
+      if (csrfSource) {
+        steps.push(buildCsrfStep(csrfSource.raw, csrfSource.fields, ep.authRole ?? ep.id));
+      }
+    }
     steps.push(step);
     for (const inp of inputs) {
       if (!requiredInputs.some((x) => x.name === inp.name)) requiredInputs.push(inp);
@@ -284,8 +514,33 @@ function analyzeHostAuth(
   }
 
   const hasBearer = [...schemesSet].some((s) => /bearer/i.test(s));
+  const tokenPageCandidate = findTokenPageStep(host, endpoints, rawByKey);
+  const directBearerProduced = steps.some((s) => s.extractors.some((e) => e.target === 'bearer-token'));
   const hasLogin = steps.some((s) => s.role === 'login');
   const hasOtp = steps.some((s) => s.role === 'otp');
+
+  // If login/OTP succeeds via cookies and API calls use Bearer tokens, append the authenticated HTML token page step.
+  if (hasLogin && !directBearerProduced && (hasBearer || tokenPageCandidate) && tokenPageCandidate) {
+    const refreshIdx = steps.findIndex((s) => s.role === 'refresh');
+    if (refreshIdx >= 0) steps.splice(refreshIdx, 0, tokenPageCandidate.step);
+    else steps.push(tokenPageCandidate.step);
+  }
+
+  // When an OTP step exists, offer TOTP_SECRET for automatic zero-dep RFC 6238 code generation.
+  if (hasOtp && !requiredInputs.some((i) => i.name === 'totpSecret')) {
+    const otpInput = requiredInputs.find((i) => i.name === 'otpCode');
+    if (otpInput) otpInput.required = false;
+    requiredInputs.push({
+      name: 'totpSecret',
+      envVar: `${envPrefix}_TOTP_SECRET`,
+      secret: true,
+      required: false,
+      description: 'Base32 TOTP secret (RFC 6238) for automatic 6-digit 2FA code generation; alternatively supply otpCode or otpProvider.',
+      target: 'body',
+      location: 'totpSecret',
+    });
+  }
+
   const hasRefresh = steps.some((s) => s.role === 'refresh');
   const hasOAuthInputs = requiredInputs.some((i) => i.name === 'clientId' || i.name === 'clientSecret');
   const hasCookies = cookiesSent.size > 0 || cookiesSet.size > 0;
@@ -299,8 +554,10 @@ function analyzeHostAuth(
 
   if (hasLogin && hasOtp) {
     strategy = 'otp-2step';
-    confidence = 0.9;
-    reason = 'Detected multi-step login followed by an OTP/MFA verification step.';
+    confidence = 0.92;
+    reason = producesBearer
+      ? 'Detected multi-step login with OTP/2FA verification and bearer token extraction.'
+      : 'Detected multi-step login followed by an OTP/MFA verification step.';
   } else if (hasLogin && hasOAuthInputs && producesBearer) {
     strategy = 'oauth2-token';
     confidence = 0.9;
@@ -347,6 +604,9 @@ function analyzeHostAuth(
       location: 'authorization',
     });
     gaps.push('Login endpoint was not recorded. Provide a Bearer token manually or re-record including the login flow.');
+  }
+  if (unrecordedOtpFormPage && !hasLogin) {
+    gaps.push(`Detected 2FA form page (GET ${unrecordedOtpFormPage.path}) without the POST login/2FA submit requests; re-record starting from the login page with Surveyor to capture the full login + TOTP flow.`);
   }
   if (strategy === 'api-key-header') {
     for (const h of nonCsrfTokenHeaders) {
@@ -406,11 +666,24 @@ function analyzeHostAuth(
     };
   } else if (strategy !== 'none') {
     refresh = {
-      strategy: 'manual',
+      strategy: hasOtp ? 're-run-login' : 'manual',
+      ...(hasOtp ? { endpointKey: steps.find((s) => s.role === 'login')?.endpointKey } : {}),
       description: hasOtp
-        ? 'Two-step OTP login requires a user/otpProvider callback to re-authenticate.'
+        ? `Two-step OTP login supports automatic re-authentication on 401 when ${envPrefix}_TOTP_SECRET or otpProvider is configured.`
         : 'Refresh credentials manually when expired.',
     };
+  }
+
+  const evidence = [
+    `Host: ${host}`,
+    ...(schemesSet.size ? [`Schemes: ${[...schemesSet].join(', ')}`] : []),
+    ...(cookiesSent.size ? [`Cookies sent: ${[...cookiesSent].join(', ')}`] : []),
+    ...(cookiesSet.size ? [`Cookies set: ${[...cookiesSet].join(', ')}`] : []),
+    ...(tokenHeaders.size ? [`Token headers: ${[...tokenHeaders].join(', ')}`] : []),
+    ...(steps.length ? [`Auth steps: ${steps.map((s) => `${s.role} ${s.method} ${s.path}`).join(' -> ')}`] : []),
+  ];
+  if (tokenPageCandidate && !hasLogin) {
+    evidence.push(`Observed embedded bearer token meta tag "${tokenPageCandidate.metaNames.join(', ')}" on HTML pages.`);
   }
 
   return {
@@ -431,14 +704,7 @@ function analyzeHostAuth(
       confidence,
       level: confidenceLevel(confidence),
       reason,
-      evidence: [
-        `Host: ${host}`,
-        ...(schemesSet.size ? [`Schemes: ${[...schemesSet].join(', ')}`] : []),
-        ...(cookiesSent.size ? [`Cookies sent: ${[...cookiesSent].join(', ')}`] : []),
-        ...(cookiesSet.size ? [`Cookies set: ${[...cookiesSet].join(', ')}`] : []),
-        ...(tokenHeaders.size ? [`Token headers: ${[...tokenHeaders].join(', ')}`] : []),
-        ...(steps.length ? [`Auth steps: ${steps.map((s) => `${s.role} ${s.method} ${s.path}`).join(' -> ')}`] : []),
-      ],
+      evidence,
     },
   };
 }

@@ -1,5 +1,43 @@
 import { AuthError } from './errors.js';
+import { generateTotp } from './totp.js';
 import type { TransportAdapter, TransportRequest, TransportResponse } from './transport.js';
+
+function decodeHtmlEntities(value: string): string {
+  return value
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>');
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Extract the `value` attribute of an HTML `<input>` element matching `name`. */
+export function extractHtmlInput(html: string, name: string): string | undefined {
+  const nameRe = new RegExp(`\\bname\\s*=\\s*(?:"${escapeRegExp(name)}"|'${escapeRegExp(name)}'|${escapeRegExp(name)}(?=[\\s>/]))`, 'i');
+  for (const m of html.matchAll(/<input\b[^>]*>/gi)) {
+    const tag = m[0];
+    if (!nameRe.test(tag)) continue;
+    const valMatch = /\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>/]+))/i.exec(tag);
+    if (valMatch) return decodeHtmlEntities(valMatch[1] ?? valMatch[2] ?? valMatch[3] ?? '');
+  }
+  return undefined;
+}
+
+/** Extract the `content` attribute of an HTML `<meta>` element matching `name` or `property`. */
+export function extractHtmlMeta(html: string, name: string): string | undefined {
+  const nameRe = new RegExp(`\\b(?:name|property)\\s*=\\s*(?:"${escapeRegExp(name)}"|'${escapeRegExp(name)}'|${escapeRegExp(name)}(?=[\\s>/]))`, 'i');
+  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = m[0];
+    if (!nameRe.test(tag)) continue;
+    const contentMatch = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>/]+))/i.exec(tag);
+    if (contentMatch) return decodeHtmlEntities(contentMatch[1] ?? contentMatch[2] ?? contentMatch[3] ?? '');
+  }
+  return undefined;
+}
 
 export interface AuthAdapter {
   apply(req: TransportRequest): void | Promise<void>;
@@ -185,19 +223,20 @@ export function compositeAuth(...adapters: AuthAdapter[]): AuthAdapter {
 }
 
 export interface RuntimeAuthExtractor {
-  source: 'json-path' | 'set-cookie' | 'header';
+  source: 'json-path' | 'set-cookie' | 'header' | 'html-input' | 'html-meta';
   from: string;
-  target: 'bearer-token' | 'refresh-token' | 'cookie-jar' | 'csrf-header' | 'header';
+  target: 'bearer-token' | 'refresh-token' | 'cookie-jar' | 'csrf-header' | 'header' | 'form-field';
   targetName?: string;
 }
 
 export interface RuntimeAuthStep {
   name: string;
-  role: 'login' | 'otp' | 'refresh';
+  role: 'csrf' | 'login' | 'otp' | 'token-page' | 'refresh';
   method: string;
   host?: string;
   path: string;
   contentType?: string;
+  redirect?: 'follow' | 'manual';
   inputBindings: Array<{
     inputName: string;
     target: 'body' | 'header' | 'query';
@@ -219,11 +258,12 @@ export interface LoginFlowAuthOptions {
   credentials: Record<string, string | undefined>;
   transport: TransportAdapter;
   otpProvider?: () => string | Promise<string>;
+  totpSecret?: string;
   jar?: CookieJar;
 }
 
 /**
- * Auth adapter that executes a Surveyor-inferred multi-step login / OTP / refresh recipe automatically.
+ * Auth adapter that executes a Surveyor-inferred multi-step login / CSRF / OTP / token-page / refresh recipe automatically.
  */
 export function loginFlowAuth(options: LoginFlowAuthOptions): AuthAdapter {
   const jar = options.jar ?? new CookieJar();
@@ -231,15 +271,26 @@ export function loginFlowAuth(options: LoginFlowAuthOptions): AuthAdapter {
   let refreshToken: string | undefined;
   let csrfToken: string | undefined;
   const extraHeaders = new Map<string, string>();
+  const formFields = new Map<string, string>();
   let authenticated = false;
   let inFlight: Promise<void> | null = null;
 
+  function resolveTotpSecret(): string | undefined {
+    const s = options.totpSecret ?? options.credentials.totpSecret;
+    return s && s.trim() ? s.trim() : undefined;
+  }
+
   async function executeStep(step: RuntimeAuthStep): Promise<void> {
     const bodyObj: Record<string, unknown> = { ...(step.staticBody ?? {}) };
+    if (step.method !== 'GET' && step.method !== 'HEAD') {
+      for (const [k, v] of formFields) {
+        if (!(k in bodyObj)) bodyObj[k] = v;
+      }
+    }
     const headers: Record<string, string> = {};
     const query = new URLSearchParams();
 
-    if (bearerToken && step.role !== 'login') {
+    if (bearerToken && step.role !== 'login' && step.role !== 'csrf') {
       headers['authorization'] = `Bearer ${bearerToken}`;
     }
     const cookieHeader = jar.toHeader();
@@ -250,14 +301,23 @@ export function loginFlowAuth(options: LoginFlowAuthOptions): AuthAdapter {
 
     for (const binding of step.inputBindings) {
       let value = options.credentials[binding.inputName];
-      if (!value && binding.inputName === 'otpCode' && options.otpProvider) {
-        value = await options.otpProvider();
+      if (!value && binding.inputName === 'otpCode') {
+        if (options.otpProvider) {
+          value = await options.otpProvider();
+        } else {
+          const secret = resolveTotpSecret();
+          if (secret) value = generateTotp(secret);
+        }
       }
       if (!value) {
         throw new AuthError(`Missing required auth input "${binding.inputName}" for step "${step.name}".`);
       }
       if (binding.target === 'body') {
-        writeJsonPath(bodyObj, binding.location, value);
+        if ((step.contentType ?? '').includes('x-www-form-urlencoded')) {
+          bodyObj[binding.location.replace(/^\$\.?/, '')] = value;
+        } else {
+          writeJsonPath(bodyObj, binding.location, value);
+        }
       } else if (binding.target === 'header') {
         headers[binding.location.toLowerCase()] = value;
       } else if (binding.target === 'query') {
@@ -286,9 +346,11 @@ export function loginFlowAuth(options: LoginFlowAuthOptions): AuthAdapter {
       url,
       headers,
       body: encodedBody,
+      ...(step.redirect ? { redirect: step.redirect } : {}),
     });
 
-    if (res.status < 200 || res.status >= 300) {
+    const maxOk = step.redirect === 'manual' ? 400 : 300;
+    if (res.status < 200 || res.status >= maxOk) {
       throw new AuthError(`Auth step "${step.name}" failed with HTTP ${res.status}: ${res.text.slice(0, 300)}`);
     }
 
@@ -309,11 +371,16 @@ export function loginFlowAuth(options: LoginFlowAuthOptions): AuthAdapter {
         extracted = jar.get(ext.from);
       } else if (ext.source === 'header') {
         extracted = res.headers.get(ext.from) ?? undefined;
+      } else if (ext.source === 'html-input') {
+        extracted = extractHtmlInput(res.text, ext.from);
+      } else if (ext.source === 'html-meta') {
+        extracted = extractHtmlMeta(res.text, ext.from);
       }
 
       if (!extracted) continue;
       if (ext.target === 'bearer-token') bearerToken = extracted;
       else if (ext.target === 'refresh-token') refreshToken = extracted;
+      else if (ext.target === 'form-field') formFields.set(ext.targetName ?? ext.from, extracted);
       else if (ext.target === 'csrf-header') {
         csrfToken = extracted;
         if (ext.targetName) extraHeaders.set(ext.targetName.toLowerCase(), extracted);
@@ -342,10 +409,13 @@ export function loginFlowAuth(options: LoginFlowAuthOptions): AuthAdapter {
         }
       }
 
-      const steps = options.recipe.steps.filter((s) => s.role === 'login' || s.role === 'otp');
+      const steps = options.recipe.steps.filter((s) =>
+        s.role === 'csrf' || s.role === 'login' || s.role === 'otp' || s.role === 'token-page',
+      );
       if (steps.length === 0) {
-        throw new AuthError('Auth recipe contains no login or OTP steps.');
+        throw new AuthError('Auth recipe contains no executable auth steps.');
       }
+      formFields.clear();
       for (const step of steps) {
         await executeStep(step);
       }
@@ -376,7 +446,7 @@ export function loginFlowAuth(options: LoginFlowAuthOptions): AuthAdapter {
     },
     async onUnauthorized() {
       const hasOtp = options.recipe.steps.some((s) => s.role === 'otp');
-      if (hasOtp && !options.otpProvider) return false;
+      if (hasOtp && !options.otpProvider && !resolveTotpSecret()) return false;
       bearerToken = undefined;
       await authenticate(true);
       return true;

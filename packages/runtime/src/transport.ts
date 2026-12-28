@@ -3,6 +3,7 @@ export interface TransportRequest {
   url: string;
   headers: Record<string, string>;
   body?: string;
+  redirect?: 'follow' | 'manual';
 }
 
 export interface TransportResponse {
@@ -76,6 +77,7 @@ export class FetchTransport implements TransportAdapter {
       url: this.resolveUrl(req.url),
       headers: { ...this.defaultHeaders, ...req.headers },
       body: req.body,
+      redirect: req.redirect,
     };
 
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
@@ -89,6 +91,7 @@ export class FetchTransport implements TransportAdapter {
           method: finalReq.method,
           headers: finalReq.headers,
           body: finalReq.body,
+          ...(finalReq.redirect ? { redirect: finalReq.redirect } : {}),
           signal: controller.signal,
         });
       } finally {

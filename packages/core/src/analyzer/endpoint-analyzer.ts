@@ -7,7 +7,7 @@ import type {
   RateLimitSpec,
 } from '../types/blueprint.js';
 import type { SurveyorEndpoint } from '../types/surveyor.js';
-import { confidenceLevel, singularize, toCamelCase } from '../util.js';
+import { confidenceLevel, singularize, toCamelCase, toPascalCase } from '../util.js';
 import { resolvePath } from './path-analyzer.js';
 import { analyzeSchemaNode, findArrayPath } from './schema-analyzer.js';
 
@@ -56,12 +56,43 @@ function detectProtocol(ep: SurveyorEndpoint): ProtocolKind {
 function inferAuthRole(ep: SurveyorEndpoint): 'login' | 'otp' | 'refresh' | 'logout' | undefined {
   const p = ep.path.toLowerCase();
   if (/\/(logout|signout|sign-out)(\/|$)/.test(p)) return 'logout';
-  if (/\/(otp|mfa|2fa|totp|verify)(\/|$)/.test(p)) return 'otp';
+  if (/\/(loginwith2fa|twofactor|2fa|mfa|otp|totp|verify)(\/|$)/.test(p)) return 'otp';
   if (/\/(refresh|renew|reauth)(\/|$)/.test(p)) return 'refresh';
-  if (AUTH_PATH_RE.test(p) && (ep.method === 'POST' || ep.method === 'PUT' || ep.method === 'GET')) {
+  if (/\/account\/login(\/|$)/.test(p) || (AUTH_PATH_RE.test(p) && (ep.method === 'POST' || ep.method === 'PUT' || ep.method === 'GET'))) {
     return 'login';
   }
   return undefined;
+}
+
+const ACTION_SUFFIXES = new Set([
+  // Imperative actions
+  'close', 'open', 'approve', 'reject', 'cancel', 'submit', 'archive', 'restore', 'send',
+  'login', 'logout', 'refresh', 'verify', 'search', 'export', 'assign', 'reply', 'comment',
+  // Common REST view / sub-action suffixes
+  'lookup', 'types', 'last', 'latest', 'all', 'summary', 'count', 'stats', 'status', 'overview',
+  'configuration', 'config', 'defaults', 'default', 'options', 'metadata', 'permissions',
+  'preview', 'validate', 'check', 'for-current-page', 'for-child', 'batch', 'bulk',
+]);
+const GENERIC_QUALIFIERS = new Set(['management-api', 'club-user-api', 'foys-api', 'public-api', 'admin-api', 'lookups']);
+
+function extractQualifierSegments(resolvedPath: string, resource: string): string[] {
+  const resLower = resource.toLowerCase();
+  const segments = resolvedPath
+    .split('/')
+    .filter((s) => s.length > 0 && !s.startsWith('{') && !SKIP_PATH_SEGMENTS.has(s.toLowerCase()));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  // Walk from nearest parent segment back toward domain root so the most specific qualifier wins.
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i];
+    const lower = seg.toLowerCase();
+    if (GENERIC_QUALIFIERS.has(lower) || ACTION_SUFFIXES.has(lower) || /^v\d+$/i.test(lower)) continue;
+    const camel = toCamelCase(seg);
+    if (camel.toLowerCase() === resLower || seen.has(camel.toLowerCase())) continue;
+    seen.add(camel.toLowerCase());
+    out.push(seg);
+  }
+  return out;
 }
 
 function deriveResourceAndAction(ep: SurveyorEndpoint, resolvedPath: string, protocol: ProtocolKind): { resource: string; action: string } {
@@ -94,12 +125,23 @@ function deriveResourceAndAction(ep: SurveyorEndpoint, resolvedPath: string, pro
     return { resource: 'root', action: toCamelCase(ep.method.toLowerCase()) };
   }
 
+  const lastSeg = staticParts[staticParts.length - 1].toLowerCase();
+  const prevSeg = staticParts.length >= 2 ? staticParts[staticParts.length - 2].toLowerCase() : '';
+
   // e.g. /tenants/{tenantId}/tickets/{ticketId}/close -> resource: tickets, action: close
+  // e.g. /competition/management-api/v1/disciplines/lookup -> resource: disciplines, action: lookup
+  // e.g. /foys/api/v1/management/lookups/seasons -> resource: seasons, action: lookup
   let resource = toCamelCase(staticParts[staticParts.length - 1]);
   let action = '';
 
-  const verbSuffixes = new Set(['close', 'open', 'approve', 'reject', 'cancel', 'submit', 'archive', 'restore', 'send', 'login', 'logout', 'refresh', 'verify', 'search', 'export', 'assign', 'reply', 'comment']);
-  if (staticParts.length >= 2 && (verbSuffixes.has(staticParts[staticParts.length - 1].toLowerCase()) || !endsWithParam && ep.method === 'POST' && parts.length >= 2 && parts[parts.length - 2].startsWith('{'))) {
+  if (ep.method === 'GET' && !endsWithParam && staticParts.length >= 2 && prevSeg === 'lookups') {
+    resource = toCamelCase(staticParts[staticParts.length - 1]);
+    action = 'lookup';
+  } else if (
+    staticParts.length >= 2 &&
+    ((ACTION_SUFFIXES.has(lastSeg) && prevSeg !== 'lookups') ||
+      (!endsWithParam && ep.method === 'POST' && parts.length >= 2 && parts[parts.length - 2].startsWith('{')))
+  ) {
     action = toCamelCase(staticParts[staticParts.length - 1]);
     resource = toCamelCase(staticParts[staticParts.length - 2]);
   } else if (staticParts.length >= 2 && /^(auth|oauth|session)$/i.test(staticParts[0])) {
@@ -215,9 +257,9 @@ function inferPagination(ep: SurveyorEndpoint, queryParams: QueryParamSpec[]): P
   const totalPath = ep.res?.children && ('total' in ep.res.children ? '$.total' : 'totalCount' in ep.res.children ? '$.totalCount' : undefined);
 
   const cursorParam = findParam(/^(cursor|after|before|next_?token|page_?token)$/i);
-  const offsetParam = findParam(/^(offset|skip|start)$/i);
+  const offsetParam = findParam(/^(offset|skip|skip_?count|start)$/i);
   const pageParam = findParam(/^(page|page_?number|page_?index)$/i);
-  const sizeParam = findParam(/^(limit|per_?page|page_?size|take|size|count)$/i);
+  const sizeParam = findParam(/^(limit|per_?page|page_?size|take|size|count|max_?result_?count|max_?results)$/i);
 
   if (cursorParam) {
     const nextCursorPath = ep.res?.children
@@ -335,10 +377,25 @@ export function analyzeEndpoints(rawEndpoints: SurveyorEndpoint[]): EndpointSpec
     const { resource, action: rawAction } = deriveResourceAndAction(ep, resolved.path, protocol);
 
     let action = rawAction;
-    let suffix = 2;
-    while (usedNames.has(`${resource}.${action}`)) {
-      action = `${rawAction}${suffix}`;
-      suffix++;
+    if (usedNames.has(`${resource}.${action}`)) {
+      const qualifiers = extractQualifierSegments(resolved.path, resource);
+      let resolvedName: string | undefined;
+      for (const q of qualifiers) {
+        const candidate = `${rawAction}${toPascalCase(q)}`;
+        if (!usedNames.has(`${resource}.${candidate}`)) {
+          resolvedName = candidate;
+          break;
+        }
+      }
+      if (resolvedName) {
+        action = resolvedName;
+      } else {
+        let suffix = 2;
+        while (usedNames.has(`${resource}.${action}`)) {
+          action = `${rawAction}${suffix}`;
+          suffix++;
+        }
+      }
     }
     usedNames.add(`${resource}.${action}`);
 

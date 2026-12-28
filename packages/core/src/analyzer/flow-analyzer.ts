@@ -152,10 +152,11 @@ export function analyzeFlows(
 
   const flows: FlowSpec[] = [];
   const usedIds = new Set<string>();
+  const seenDetectedSignatures = new Set<string>();
 
   for (const g of groups) {
     // Deduplicate consecutive identical endpoint calls inside one flow while keeping call sequence
-    const flowCalls: FlowCallSpec[] = [];
+    let flowCalls: FlowCallSpec[] = [];
     const callNumToFlowIdx = new Map<number, number>();
     const epKeyToFlowIdx = new Map<string, number>();
 
@@ -254,6 +255,47 @@ export function analyzeFlows(
       });
     }
 
+    let flowLabel = g.label;
+    if (g.source === 'detected') {
+      const isMutating = (m: string) => !['GET', 'HEAD', 'OPTIONS'].includes(m.toUpperCase());
+      const hasMutation = flowCalls.some((c) => isMutating(c.method));
+      const rawBindingCount = flowCalls.reduce((s, c) => s + c.bindings.length, 0);
+      if (rawBindingCount === 0 && !hasMutation) continue;
+
+      const linkedIndices = new Set<number>();
+      for (const fc of flowCalls) {
+        if (isMutating(fc.method)) linkedIndices.add(fc.index);
+        if (fc.bindings.length > 0) {
+          linkedIndices.add(fc.index);
+          for (const b of fc.bindings) linkedIndices.add(b.fromCallIndex);
+        }
+      }
+
+      const kept = flowCalls.filter((fc) => linkedIndices.has(fc.index));
+      if (kept.length < 2) continue;
+
+      const indexMap = new Map<number, number>();
+      kept.forEach((fc, newIdx) => indexMap.set(fc.index, newIdx));
+
+      flowCalls = kept.map((fc, newIdx) => ({
+        ...fc,
+        index: newIdx,
+        bindings: fc.bindings
+          .filter((b) => indexMap.has(b.fromCallIndex))
+          .map((b) => ({
+            ...b,
+            fromCallIndex: indexMap.get(b.fromCallIndex)!,
+          })),
+      }));
+
+      const signature = flowCalls.map((c) => c.endpointKey).join(' -> ');
+      if (seenDetectedSignatures.has(signature)) continue;
+      seenDetectedSignatures.add(signature);
+
+      const lead = flowCalls.find((c) => isMutating(c.method)) ?? flowCalls[flowCalls.length - 1];
+      flowLabel = `${lead.resource} ${lead.action}`;
+    }
+
     // Collect external inputs (unbound path params)
     const inputs: FlowInputSpec[] = [];
     for (const fc of flowCalls) {
@@ -274,7 +316,7 @@ export function analyzeFlows(
       }
     }
 
-    const baseId = toCamelCase(g.label);
+    const baseId = toCamelCase(flowLabel);
     let id = baseId;
     let n = 2;
     while (usedIds.has(id)) {
@@ -290,7 +332,7 @@ export function analyzeFlows(
     flows.push({
       id,
       name: id,
-      label: g.label,
+      label: flowLabel,
       source: g.source,
       calls: flowCalls,
       inputs,

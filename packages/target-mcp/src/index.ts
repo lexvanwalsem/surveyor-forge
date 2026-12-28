@@ -284,6 +284,14 @@ function generateToolsFile(blueprint: Blueprint, options: TargetOptions): string
   ].join('\n');
 }
 
+function hasExecutableLoginFlow(auth: Blueprint['auth']['hosts'][number] | undefined): boolean {
+  if (!auth) return false;
+  return (
+    auth.steps.some((s) => s.role === 'login' || s.role === 'otp') &&
+    auth.steps.some((s) => s.extractors.length > 0)
+  );
+}
+
 function generateServerFile(blueprint: Blueprint, options: TargetOptions): string {
   const runtimeImport = options.standalone ? './runtime.js' : (options.runtimeImport ?? '@surveyor-forge/runtime');
   const envPrefix = toScreamingSnake(blueprint.serviceName);
@@ -291,6 +299,7 @@ function generateServerFile(blueprint: Blueprint, options: TargetOptions): strin
   const primaryBaseUrl = primaryHost?.baseUrl ?? 'https://localhost';
   const primaryAuth = blueprint.auth.hosts.find((h) => h.host === blueprint.auth.primaryHost) ?? blueprint.auth.hosts[0];
   const constantHeaders = primaryHost?.constantHeaders ?? {};
+  const executableLogin = hasExecutableLoginFlow(primaryAuth);
 
   const runtimeRecipe = primaryAuth
     ? {
@@ -304,6 +313,7 @@ function generateServerFile(blueprint: Blueprint, options: TargetOptions): strin
           host: s.host,
           path: s.path,
           contentType: s.contentType,
+          ...(s.redirect ? { redirect: s.redirect } : {}),
           inputBindings: s.inputBindings,
           staticBody: s.staticBody,
           extractors: s.extractors,
@@ -316,18 +326,21 @@ function generateServerFile(blueprint: Blueprint, options: TargetOptions): strin
     .join('\n') ?? '';
 
   let authInitBlock: string;
-  if (primaryAuth && primaryAuth.steps.length > 0) {
+  if (executableLogin && primaryAuth) {
+    const hasOtpStep = primaryAuth.steps.some((s) => s.role === 'otp');
+    const totpEnvVar = primaryAuth.requiredInputs.find((i) => i.name === 'totpSecret')?.envVar ?? `${envPrefix}_TOTP_SECRET`;
     authInitBlock = [
       '  return loginFlowAuth({',
       '    recipe: AUTH_RECIPE,',
       '    transport,',
+      ...(hasOtpStep ? [`    totpSecret: env[${JSON.stringify(totpEnvVar)}],`] : []),
       '    credentials: {',
       credEntries,
       '    },',
       '  });',
     ].join('\n');
   } else if (blueprint.auth.strategy === 'bearer-static' || blueprint.auth.strategy === 'mixed') {
-    const tokenEnv = blueprint.auth.requiredInputs[0]?.envVar ?? `${envPrefix}_BEARER_TOKEN`;
+    const tokenEnv = blueprint.auth.requiredInputs.find((i) => i.name === 'bearerToken')?.envVar ?? blueprint.auth.requiredInputs[0]?.envVar ?? `${envPrefix}_BEARER_TOKEN`;
     authInitBlock = `  return bearerAuth({ token: env[${JSON.stringify(tokenEnv)}] ?? '' });`;
   } else if (blueprint.auth.strategy === 'api-key-header') {
     const inp = blueprint.auth.requiredInputs[0];
@@ -538,7 +551,23 @@ export class McpTarget implements GeneratorTarget {
       },
       {
         path: 'package.json',
-        content: `${JSON.stringify({ name: `${toSnake(blueprint.serviceName)}-mcp`, version: '0.1.0', type: 'module' }, null, 2)}\n`,
+        content: `${JSON.stringify({ name: `${toSnake(blueprint.serviceName)}-mcp`, version: '0.1.0', type: 'module', scripts: { build: 'tsc' } }, null, 2)}\n`,
+        overwrite: false,
+      },
+      {
+        path: 'tsconfig.json',
+        content: `${JSON.stringify({
+          compilerOptions: {
+            target: 'ES2022',
+            module: 'NodeNext',
+            moduleResolution: 'NodeNext',
+            outDir: 'dist',
+            rootDir: '.',
+            strict: true,
+            skipLibCheck: true,
+          },
+          include: ['index.ts', 'generated/**/*.ts'],
+        }, null, 2)}\n`,
         overwrite: false,
       },
       { path: 'mcp-config.example.json', content: generateMcpConfigExample(blueprint), overwrite: false },
