@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   TargetRegistry,
@@ -13,13 +14,15 @@ import {
 } from '@surveyor-forge/core';
 import { TypeScriptTarget } from '@surveyor-forge/target-ts';
 import { McpTarget } from '@surveyor-forge/target-mcp';
-import { OpenApiTarget } from '@surveyor-forge/target-openapi';
+import { OpenApiTarget, buildOpenApiSpec } from '@surveyor-forge/target-openapi';
 import { PythonTarget } from '@surveyor-forge/target-python';
+import { buildMcpClientConfig, pushToWebhook, writeFilesToDirectory } from './destinations.js';
 import { formatVerifyReport, verifyBlueprint } from './verify.js';
 import { createUiServer } from './ui.js';
 
 export { verifyBlueprint, formatVerifyReport, loadEnvFile } from './verify.js';
 export { createUiServer } from './ui.js';
+export { buildMcpClientConfig, pushToWebhook, writeFilesToDirectory } from './destinations.js';
 
 export function createDefaultRegistry(): TargetRegistry {
   return new TargetRegistry()
@@ -48,11 +51,37 @@ function loadBlueprintOrRecording(
   };
 }
 
+function openBrowser(url: string): void {
+  try {
+    if (process.platform === 'win32') {
+      spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+    }
+  } catch {
+    // Non-fatal: URL is still printed to stdout
+  }
+}
+
+async function isStudioRunning(url: string): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 500);
+    const res = await fetch(`${url}/api/health`, { signal: controller.signal });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 function writeFileSafe(fullPath: string, content: string, overwrite: boolean, force: boolean): 'written' | 'skipped' {
-  if (!overwrite && !force && existsSync(fullPath)) return 'skipped';
-  mkdirSync(dirname(fullPath), { recursive: true });
-  writeFileSync(fullPath, content, 'utf8');
-  return 'written';
+  const rel = fullPath.split(/[\\/]/).pop() ?? fullPath;
+  const dir = fullPath.slice(0, fullPath.length - rel.length) || '.';
+  const result = writeFilesToDirectory([{ path: rel, content, overwrite }], dir, { force });
+  return result.written.length > 0 ? 'written' : 'skipped';
 }
 
 function formatSummary(bp: Blueprint): string {
@@ -83,20 +112,22 @@ function usage(): string {
     'Surveyor Forge — turn Surveyor recordings into blueprints, auth recipes, and API clients.',
     '',
     'Commands:',
+    '  (no command) | studio | ui [file.json] [--port 4177] [--host 127.0.0.1] [--no-open]',
     '  analyze <input.json> [--out <dir>] [--overrides <file>] [--name <service>]',
     '  inspect <file.json> [--section summary|auth|endpoints|flows|warnings] [--endpoint <query>] [--json]',
     '  generate <file.json> [--target ts|mcp|openapi|python] [--out <dir>] [--standalone] [--overrides <file>] [--name <service>] [--force]',
+    '  push <file.json> --to <url> [--format blueprint|openapi|bundle] [--target ts|mcp|openapi|python] [--standalone] [--header "Key: Value"]',
     '  verify <file.json> [--base-url <url>] [--env <file>] [--local-session] [--endpoint <filter>] [--allow-mutations] [--json]',
     '  diff <old.json> <new.json> [--out <file.md>] [--json] [--fail-on-breaking]',
-    '  ui [file.json] [--port <port>] [--host 127.0.0.1]',
     '  targets',
     '',
   ].join('\n');
 }
 
 export async function runCli(argv: string[]): Promise<number> {
-  const [command, ...rest] = argv;
-  if (!command || command === '--help' || command === '-h') {
+  const command = argv[0] ?? 'studio';
+  const rest = argv.length > 0 ? argv.slice(1) : [];
+  if (command === '--help' || command === '-h') {
     process.stdout.write(usage());
     return 0;
   }
@@ -322,26 +353,84 @@ export async function runCli(argv: string[]): Promise<number> {
     return values['fail-on-breaking'] && diff.summary.breakingChanges > 0 ? 2 : 0;
   }
 
-  if (command === 'ui') {
+  if (command === 'push') {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        to: { type: 'string' },
+        format: { type: 'string', default: 'blueprint' },
+        target: { type: 'string', default: 'ts' },
+        standalone: { type: 'boolean', default: false },
+        header: { type: 'string', multiple: true },
+        name: { type: 'string' },
+        overrides: { type: 'string' },
+      },
+    });
+    const filePath = positionals[0];
+    if (!filePath || !values.to) {
+      process.stderr.write('Error: usage: push <file.json> --to <url> [--format blueprint|openapi|bundle]\n');
+      return 1;
+    }
+    const { blueprint: bp } = loadBlueprintOrRecording(filePath, { serviceName: values.name, overridesPath: values.overrides });
+    const format = values.format ?? 'blueprint';
+    let payload: unknown = bp;
+    if (format === 'openapi') {
+      payload = buildOpenApiSpec(bp);
+    } else if (format === 'bundle') {
+      const target = registry.get(values.target ?? 'ts');
+      if (!target) {
+        process.stderr.write(`Error: unknown target "${values.target}".\n`);
+        return 1;
+      }
+      payload = {
+        serviceName: bp.serviceName,
+        target: target.name,
+        blueprint: bp,
+        files: target.generate(bp, { standalone: values.standalone }),
+      };
+    }
+    const headers: Record<string, string> = {};
+    for (const h of values.header ?? []) {
+      const idx = h.indexOf(':');
+      if (idx > 0) headers[h.slice(0, idx).trim()] = h.slice(idx + 1).trim();
+    }
+    const result = await pushToWebhook({ url: values.to, payload, headers });
+    process.stdout.write(`POST ${values.to} -> HTTP ${result.status}${result.ok ? ' (ok)' : ' (failed)'}\n`);
+    if (result.responsePreview) process.stdout.write(`${result.responsePreview}\n`);
+    return result.ok ? 0 : 1;
+  }
+
+  if (command === 'ui' || command === 'studio') {
     const { values, positionals } = parseArgs({
       args: rest,
       allowPositionals: true,
       options: {
         port: { type: 'string', default: '4177' },
         host: { type: 'string', default: '127.0.0.1' },
+        'no-open': { type: 'boolean', default: false },
         name: { type: 'string' },
         overrides: { type: 'string' },
       },
     });
+    const port = Number(values.port ?? 4177);
+    const host = values.host ?? '127.0.0.1';
+    const url = `http://${host}:${port}`;
     const filePath = positionals[0];
+
+    if (!filePath && (await isStudioRunning(url))) {
+      process.stdout.write(`Surveyor Forge Studio is already running at ${url}\n`);
+      if (!values['no-open']) openBrowser(url);
+      return 0;
+    }
+
     const loaded = filePath
       ? loadBlueprintOrRecording(filePath, { serviceName: values.name, overridesPath: values.overrides })
       : { blueprint: null, rawRecording: undefined };
     const server = createUiServer(loaded.blueprint, { rawRecording: loaded.rawRecording, registry });
-    const port = Number(values.port ?? 4177);
-    const host = values.host ?? '127.0.0.1';
     await new Promise<void>((res) => server.listen(port, host, () => res()));
-    process.stdout.write(`Surveyor Forge UI running at http://${host}:${port}\nPress Ctrl+C to stop.\n`);
+    process.stdout.write(`Surveyor Forge Studio running at ${url}\nPress Ctrl+C to stop.\n`);
+    if (!values['no-open']) openBrowser(url);
     await new Promise<void>(() => {
       // stay alive until interrupted
     });
