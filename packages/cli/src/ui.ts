@@ -4,7 +4,7 @@ import { buildOpenApiSpec } from '@surveyor-forge/target-openapi';
 import { buildMcpClientConfig, pushToWebhook, writeFilesToDirectory } from './destinations.js';
 import { verifyBlueprint } from './verify.js';
 
-export const UI_VERSION = '0.2.0';
+export const UI_VERSION = '0.3.0';
 
 const LOGO_SVG = encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3fd69c"/><stop offset="1" stop-color="#1b8a56"/></linearGradient><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbbf24"/><stop offset="1" stop-color="#d97706"/></linearGradient></defs><g fill="none" stroke="url(#g)" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"><path d="M58 10 C92 8 120 34 116 68 C112 100 80 120 50 112 C22 104 8 78 14 50 C20 24 36 12 58 10Z"/><path d="M72 28 C94 28 106 48 102 68 C98 88 78 100 58 94 C38 88 30 68 38 52 C44 38 56 28 72 28Z"/></g><path d="M71 42 L73.6 48.4 L80 51 L73.6 53.6 L71 60 L68.4 53.6 L62 51 L68.4 48.4 Z" fill="#f59e0b"/><path d="M50 64 H88 V70 C88 74 84 76 79 77 L81 84 H87 V89 H55 V84 H61 L63 77 C56 76 50 71 46 66 C48 64.6 49 64 50 64 Z" fill="url(#f)"/></svg>`,
@@ -152,6 +152,20 @@ function renderUiHtml(): string {
   .stat b { font-variant-numeric: tabular-nums; }
   .stat.live { background: var(--ok-weak); color: var(--ok); font-weight: 600; display: inline-flex; align-items: center; gap: 7px; }
   .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .rolepill {
+    display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px;
+    background: var(--amber-weak); color: var(--t-number);
+    border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+    font-size: 12.5px; font-weight: 700; white-space: nowrap;
+  }
+  .tpill {
+    display: inline-block; min-width: 44px; text-align: center; padding: 1px 7px; border-radius: 6px;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 12px; font-weight: 700; letter-spacing: .03em; line-height: 20px;
+    background: var(--accent-weak); color: var(--accent); flex: none;
+  }
+  .tpill.amber { background: var(--amber-weak); color: var(--t-number); }
+  .stepstrip { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin: 16px 0 6px; }
   .spacer { flex: 1; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
@@ -271,6 +285,7 @@ function renderUiHtml(): string {
 <header>
   <img class="logo" src="data:image/svg+xml,${LOGO_SVG}" width="34" height="34" alt="Surveyor Forge">
   <h1>Surveyor Forge</h1>
+  <span class="rolepill">Integration Builder</span>
   <div id="summary"></div>
   <span class="spacer"></span>
   <div class="actions">
@@ -280,22 +295,22 @@ function renderUiHtml(): string {
       <input id="fileInput" type="file" accept=".json,application/json" hidden>
     </label>
     <button id="exportBpBtn" disabled>Export Blueprint</button>
-    <button id="openGenBtn" class="primary" disabled>Generate &amp; Integrate</button>
+    <button id="openGenBtn" class="primary" disabled>Write to Project</button>
   </div>
 </header>
 <main>
   <section id="left">
     <div class="modebar">
       <div class="seg" id="mode">
-        <button data-mode="endpoints" class="active">Endpoints</button>
-        <button data-mode="flows">Flows</button>
+        <button data-mode="forge" class="active">Forge</button>
         <button data-mode="auth">Auth</button>
-        <button data-mode="generate">Generate</button>
+        <button data-mode="sdk">SDK Map</button>
+        <button data-mode="flows">Flows</button>
         <button data-mode="verify">Verify</button>
       </div>
     </div>
     <div class="filters" id="filtersBox">
-      <input id="q" type="search" placeholder="Search path, host, ID or protocol">
+      <input id="q" type="search" placeholder="Search method, path, host or protocol">
       <div class="selects">
         <select id="methodFilter"><option value="">All methods</option></select>
         <select id="hostFilter"><option value="">All hosts</option></select>
@@ -307,7 +322,7 @@ function renderUiHtml(): string {
 </main>
 <script>
 let blueprint = null;
-let mode = 'endpoints';
+let mode = 'forge';
 let selectedKey = null;
 let selectedFlow = null;
 let selectedHost = null;
@@ -320,6 +335,9 @@ let genTarget = 'ts';
 let genStandalone = true;
 let genFiles = [];
 let genSelected = 0;
+let genLoading = false;
+let genError = '';
+let genSeq = 0;
 let diskOutDir = '';
 let diskForce = false;
 let diskResult = null;
@@ -335,6 +353,14 @@ let verifyLocalSession = false;
 let verifyAllowMutations = false;
 let loadError = '';
 
+const TARGET_META = {
+  ts: { badge: 'TS', title: 'TypeScript SDK', desc: 'Typed client, flows & auto-pagination' },
+  mcp: { badge: 'MCP', title: 'MCP Server', desc: 'Zero-dep stdio tools for AI agents' },
+  openapi: { badge: '3.1', title: 'OpenAPI 3.1', desc: 'Standard spec + x-surveyor extensions' },
+  python: { badge: 'PY', title: 'Python SDK', desc: 'httpx client + TypedDicts + flows' },
+  overrides: { badge: 'CFG', title: 'Overrides JSON', desc: 'Rename resources, ignore paths, preview live', amber: true },
+};
+
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
   if (attrs) for (const [k, v] of Object.entries(attrs)) {
@@ -348,6 +374,253 @@ function el(tag, attrs, ...children) {
   return node;
 }
 
+function toWords(input) {
+  return String(input || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[^A-Za-z0-9]+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .split(/\\s+/)
+    .filter(Boolean);
+}
+
+function toSnake(input) {
+  return toWords(input).join('_') || 'item';
+}
+
+function toPascal(input) {
+  return toWords(input).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join('') || 'Service';
+}
+
+function toCamel(input) {
+  const p = toPascal(input);
+  return p.charAt(0).toLowerCase() + p.slice(1);
+}
+
+function quoteProp(key) {
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? key : JSON.stringify(key);
+}
+
+function copyWithFeedback(btn, text, fallbackLabel) {
+  const original = fallbackLabel || btn.textContent;
+  return navigator.clipboard.writeText(text).then(() => {
+    btn.textContent = 'Copied';
+    setTimeout(() => { btn.textContent = original; }, 1200);
+  });
+}
+
+function formatTsCall(ep) {
+  const args = [];
+  if (ep.pathParams && ep.pathParams.length) {
+    args.push('pathParams: { ' + ep.pathParams.map((p) => quoteProp(p.name) + ': ' + (p.type === 'number' ? '1' : JSON.stringify(p.examples && p.examples[0] ? p.examples[0] : 'value'))).join(', ') + ' }');
+  }
+  if (ep.queryParams && ep.queryParams.length) {
+    const shown = ep.queryParams.slice(0, 3).map((q) => quoteProp(q.name) + ': ' + (q.type === 'number' ? '1' : q.type === 'boolean' ? 'true' : JSON.stringify(q.examples && q.examples[0] ? q.examples[0] : 'value')));
+    if (ep.queryParams.length > 3) shown.push('...');
+    args.push('query: { ' + shown.join(', ') + ' }');
+  }
+  if (ep.requestSchema) {
+    args.push('body: { /* typed payload */ }');
+  }
+  const argText = args.length ? '{ ' + args.join(', ') + ' }' : '';
+  return 'await client.' + ep.resource + '.' + ep.action + '(' + argText + ')';
+}
+
+function formatTsPaginationCall(ep) {
+  if (!ep.pagination) return '';
+  const args = [];
+  if (ep.pathParams && ep.pathParams.length) {
+    args.push('pathParams: { ' + ep.pathParams.map((p) => quoteProp(p.name) + ': ' + (p.type === 'number' ? '1' : "'value'")).join(', ') + ' }');
+  }
+  const argText = args.length ? '{ ' + args.join(', ') + ' }' : '';
+  return 'for await (const item of client.' + ep.resource + '.' + ep.action + 'All(' + argText + ')) { /* ... */ }';
+}
+
+function formatMcpToolName(bp, ep) {
+  if (ep.isAuthEndpoint) return '(handled internally by AuthAdapter)';
+  return toSnake(bp.serviceName) + '_' + toSnake(ep.resource) + '_' + toSnake(ep.action);
+}
+
+function formatPythonCall(ep) {
+  const args = [];
+  if (ep.pathParams && ep.pathParams.length) {
+    args.push('path_params={' + ep.pathParams.map((p) => JSON.stringify(p.name) + ': ' + (p.type === 'number' ? '1' : "'value'")).join(', ') + '}');
+  }
+  if (ep.queryParams && ep.queryParams.length) {
+    args.push('query={...}');
+  }
+  if (ep.requestSchema) {
+    args.push('body={...}');
+  }
+  return 'client.' + toSnake(ep.resource) + '.' + toSnake(ep.action) + '(' + args.join(', ') + ')';
+}
+
+function formatFlowCall(flow) {
+  const fnName = toCamel(flow.name) + 'Flow';
+  const inputs = (flow.inputs || []).map((i) => quoteProp(i.name) + ': ' + (i.type === 'number' ? '1' : "'value'")).join(', ');
+  return 'const result = await ' + fnName + '(client, { ' + inputs + ' });';
+}
+
+function buildQuickStartSnippet(bp, target) {
+  const svcPascal = toPascal(bp.serviceName);
+  const svcSnake = toSnake(bp.serviceName);
+  const firstEp = bp.endpoints.find((e) => !e.isAuthEndpoint) || bp.endpoints[0];
+  if (target === 'ts') {
+    const lines = [
+      "import { create" + svcPascal + "Client, create" + svcPascal + "AuthFromEnv } from './generated-" + bp.serviceName + "-ts/index.js';",
+      '',
+      'const client = create' + svcPascal + 'Client({',
+      '  auth: create' + svcPascal + 'AuthFromEnv(),',
+      '});',
+    ];
+    if (firstEp) {
+      lines.push('');
+      lines.push('const data = ' + formatTsCall(firstEp) + ';');
+      lines.push('console.log(data);');
+    }
+    return lines.join('\\n');
+  }
+  if (target === 'mcp') {
+    return JSON.stringify({
+      mcpServers: {
+        [svcSnake]: {
+          command: 'node',
+          args: ['./generated-' + bp.serviceName + '-mcp/index.js'],
+          env: Object.fromEntries((bp.auth.requiredInputs || []).map((i) => [i.envVar, ''])),
+        },
+      },
+    }, null, 2);
+  }
+  if (target === 'openapi') {
+    return [
+      '# Import ./generated-' + bp.serviceName + '-openapi/openapi.json into:',
+      '# - Swagger UI / Redoc / Scalar',
+      '# - Postman / Insomnia / Bruno',
+      '# - openapi-typescript / Orval / Kiota',
+      '',
+      'npx openapi-typescript ./generated-' + bp.serviceName + '-openapi/openapi.json -o ./api-schema.d.ts',
+    ].join('\\n');
+  }
+  if (target === 'python') {
+    const lines = [
+      'from ' + svcSnake + ' import ' + svcPascal + 'Client',
+      '',
+      'with ' + svcPascal + 'Client.from_env() as client:',
+    ];
+    if (firstEp) {
+      lines.push('    data = ' + formatPythonCall(firstEp));
+      lines.push('    print(data)');
+    } else {
+      lines.push('    pass');
+    }
+    return lines.join('\\n');
+  }
+  return '';
+}
+
+function buildEnvTemplate(bp, hostAuth) {
+  const inputs = (hostAuth && hostAuth.requiredInputs && hostAuth.requiredInputs.length)
+    ? hostAuth.requiredInputs
+    : (bp.auth && bp.auth.requiredInputs) || [];
+  if (!inputs.length) return '# No environment variables required for strategy: ' + ((hostAuth && hostAuth.strategy) || bp.auth.strategy);
+  return inputs.map((i) => i.envVar + '=').join('\\n');
+}
+
+function buildAuthSnippet(bp) {
+  const svcPascal = toPascal(bp.serviceName);
+  return [
+    "import { create" + svcPascal + "Client, create" + svcPascal + "AuthFromEnv } from './index.js';",
+    '',
+    'const auth = create' + svcPascal + 'AuthFromEnv();',
+    'const client = create' + svcPascal + 'Client({ auth });',
+  ].join('\\n');
+}
+
+function schemaToTsInline(node, indent) {
+  const lvl = indent || 0;
+  if (!node) return 'unknown';
+  const pad = '  '.repeat(lvl);
+  const inner = '  '.repeat(lvl + 1);
+  const variants = [];
+  for (const t of node.types || []) {
+    if (t === 'string' || t === 'number' || t === 'boolean' || t === 'null') variants.push(t);
+    else if (t === 'array') {
+      const itemType = node.items ? schemaToTsInline(node.items, lvl) : 'unknown';
+      variants.push(itemType.includes('|') ? 'Array<' + itemType + '>' : itemType + '[]');
+    } else if (t === 'object') {
+      const entries = node.properties ? Object.entries(node.properties) : [];
+      if (!entries.length) variants.push('Record<string, unknown>');
+      else {
+        const lines = ['{'];
+        for (const [k, prop] of entries) {
+          lines.push(inner + quoteProp(k) + (prop.required ? '' : '?') + ': ' + schemaToTsInline(prop, lvl + 1) + ';');
+        }
+        lines.push(pad + '}');
+        variants.push(lines.join('\\n'));
+      }
+    } else {
+      variants.push('unknown');
+    }
+  }
+  if (node.nullable && !variants.includes('null')) variants.push('null');
+  return [...new Set(variants)].join(' | ') || 'unknown';
+}
+
+function buildEndpointTsPreview(ep) {
+  const prefix = toPascal(ep.resource) + toPascal(ep.action);
+  const blocks = ['// Generated types for ' + ep.method + ' ' + ep.path];
+  if (ep.pathParams && ep.pathParams.length) {
+    blocks.push('export interface ' + prefix + 'PathParams {\\n' + ep.pathParams.map((p) => '  ' + quoteProp(p.name) + ': ' + p.type + ';').join('\\n') + '\\n}');
+  }
+  if (ep.queryParams && ep.queryParams.length) {
+    blocks.push('export interface ' + prefix + 'Query {\\n' + ep.queryParams.map((q) => '  ' + quoteProp(q.name) + (q.required ? '' : '?') + ': ' + q.type + ';').join('\\n') + '\\n}');
+  }
+  if (ep.requestSchema) {
+    blocks.push('export type ' + prefix + 'Body = ' + schemaToTsInline(ep.requestSchema, 0) + ';');
+  }
+  blocks.push('export type ' + prefix + 'Response = ' + (ep.responseSchema ? schemaToTsInline(ep.responseSchema, 0) : 'unknown') + ';');
+  return blocks.join('\\n\\n');
+}
+
+function pickDefaultFileIndex(files, target) {
+  if (!files || !files.length) return 0;
+  let idx = -1;
+  if (target === 'ts') idx = files.findIndex((f) => f.path === 'generated/client.ts');
+  else if (target === 'mcp') idx = files.findIndex((f) => f.path === 'generated/server.ts');
+  else if (target === 'openapi') idx = files.findIndex((f) => f.path === 'openapi.json');
+  else if (target === 'python') idx = files.findIndex((f) => f.path.endsWith('/client.py'));
+  return idx >= 0 ? idx : 0;
+}
+
+async function loadGeneratedPreview() {
+  if (!blueprint || genTarget === 'overrides') return;
+  const seq = ++genSeq;
+  genLoading = true;
+  genError = '';
+  render();
+  try {
+    const res = await fetch('/api/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ target: genTarget, standalone: genStandalone }),
+    });
+    if (seq !== genSeq) return;
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Error generating preview');
+    genFiles = data.files || [];
+    genSelected = pickDefaultFileIndex(genFiles, genTarget);
+  } catch (err) {
+    if (seq !== genSeq) return;
+    genFiles = [];
+    genError = err && err.message ? err.message : 'Error generating preview';
+  } finally {
+    if (seq === genSeq) {
+      genLoading = false;
+      render();
+    }
+  }
+}
+
 function setBlueprint(bp) {
   blueprint = bp;
   verifyBaseUrl = bp && bp.hosts && bp.hosts[0] ? bp.hosts[0].baseUrl : '';
@@ -358,7 +631,9 @@ function setBlueprint(bp) {
     }
     selectedFlow = bp.flows[0] ? bp.flows[0].name : null;
     selectedHost = bp.auth.primaryHost || (bp.hosts[0] ? bp.hosts[0].host : null);
-    diskOutDir = './generated-' + bp.serviceName + '-' + genTarget;
+    if (genTarget !== 'overrides') {
+      diskOutDir = './generated-' + bp.serviceName + '-' + genTarget;
+    }
     overridesText = JSON.stringify({
       serviceName: bp.serviceName,
       baseUrls: Object.fromEntries(bp.hosts.map((h) => [h.host, h.baseUrl])),
@@ -379,10 +654,14 @@ function setBlueprint(bp) {
     selectedKey = null;
   }
   genFiles = [];
+  genError = '';
   diskResult = null;
   webhookResult = null;
   verifyReport = null;
   render();
+  if (bp && genTarget !== 'overrides') {
+    void loadGeneratedPreview();
+  }
 }
 
 async function uploadJsonText(text) {
@@ -413,12 +692,31 @@ document.getElementById('exportBpBtn').onclick = () => {
   a.click();
   URL.revokeObjectURL(a.href);
 };
-document.getElementById('openGenBtn').onclick = () => { mode = 'generate'; render(); };
+document.getElementById('openGenBtn').onclick = () => {
+  mode = 'forge';
+  if (genTarget === 'overrides') {
+    genTarget = 'ts';
+    if (blueprint) diskOutDir = './generated-' + blueprint.serviceName + '-ts';
+    void loadGeneratedPreview();
+  } else {
+    render();
+  }
+  setTimeout(() => {
+    const cardNode = document.getElementById('diskExportCard');
+    if (cardNode) cardNode.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, 50);
+};
 document.getElementById('q').oninput = (e) => { searchQ = e.target.value.toLowerCase(); render(); };
 document.getElementById('methodFilter').onchange = (e) => { methodFilter = e.target.value; render(); };
 document.getElementById('hostFilter').onchange = (e) => { hostFilter = e.target.value; render(); };
 document.querySelectorAll('#mode button').forEach((btn) => {
-  btn.onclick = () => { mode = btn.dataset.mode; render(); };
+  btn.onclick = () => {
+    mode = btn.dataset.mode;
+    render();
+    if (mode === 'forge' && blueprint && genTarget !== 'overrides' && !genFiles.length && !genLoading) {
+      void loadGeneratedPreview();
+    }
+  };
 });
 
 function flattenSchema(node, path, out) {
@@ -439,7 +737,7 @@ function filteredEndpoints() {
     if (methodFilter && e.method !== methodFilter) return false;
     if (hostFilter && e.host !== hostFilter) return false;
     if (searchQ) {
-      const hay = (e.method + ' ' + e.path + ' ' + e.host + ' ' + e.id + ' ' + e.protocol).toLowerCase();
+      const hay = (e.method + ' ' + e.resource + '.' + e.action + ' ' + e.path + ' ' + e.host + ' ' + e.id + ' ' + e.protocol).toLowerCase();
       if (!hay.includes(searchQ)) return false;
     }
     return true;
@@ -456,11 +754,14 @@ function renderSummary() {
     return;
   }
   s.append(
-    el('span', { class: 'stat' }, el('b', null, String(blueprint.source.totalEndpoints)), ' API endpoints'),
+    el('span', { class: 'stat' }, el('b', null, String(blueprint.source.totalEndpoints)), ' SDK methods'),
     blueprint.source.filteredStaticEndpoints
-      ? el('span', { class: 'stat muted' }, String(blueprint.source.filteredStaticEndpoints) + ' static assets filtered')
+      ? el('span', { class: 'stat muted' }, String(blueprint.source.filteredStaticEndpoints) + ' static filtered')
       : null,
     el('span', { class: 'stat' }, 'auth: ', el('b', null, blueprint.auth.strategy)),
+    blueprint.flows.length
+      ? el('span', { class: 'stat' }, el('b', null, String(blueprint.flows.length)), ' flow' + (blueprint.flows.length === 1 ? '' : 's'))
+      : null,
   );
 }
 
@@ -469,19 +770,44 @@ function renderLeft() {
     btn.classList.toggle('active', btn.dataset.mode === mode);
     btn.disabled = !blueprint;
   });
-  document.getElementById('filtersBox').style.display = blueprint && mode === 'endpoints' ? 'grid' : 'none';
+  document.getElementById('filtersBox').style.display = blueprint && mode === 'sdk' ? 'grid' : 'none';
   const list = document.getElementById('list');
   list.replaceChildren();
 
   if (!blueprint) {
-    list.append(el('div', { class: 'empty' }, el('p', { class: 'muted' }, 'Waiting for a recording from Surveyor.')));
+    list.append(el('div', { class: 'empty' }, el('p', { class: 'muted' }, 'Send a recording from Surveyor to generate integrations.')));
     return;
   }
 
-  if (mode === 'endpoints') {
+  if (mode === 'forge') {
+    for (const [id, meta] of Object.entries(TARGET_META)) {
+      list.append(el('div', {
+        class: 'item' + (genTarget === id ? ' selected' : ''),
+        onclick: () => {
+          genTarget = id;
+          if (id !== 'overrides') diskOutDir = './generated-' + blueprint.serviceName + '-' + id;
+          genFiles = [];
+          genError = '';
+          diskResult = null;
+          diskError = '';
+          if (id !== 'overrides') {
+            void loadGeneratedPreview();
+          } else {
+            render();
+          }
+        },
+      },
+        el('div', { class: 'top' },
+          el('span', { class: 'tpill' + (meta.amber ? ' amber' : '') }, meta.badge),
+          el('span', { class: 'path' }, meta.title),
+        ),
+        el('div', { class: 'meta' }, meta.desc)
+      ));
+    }
+  } else if (mode === 'sdk') {
     const eps = filteredEndpoints();
     if (!eps.length) {
-      list.append(el('div', { class: 'empty' }, 'No matching endpoints.'));
+      list.append(el('div', { class: 'empty' }, 'No matching SDK methods.'));
       return;
     }
     for (const ep of eps) {
@@ -491,10 +817,10 @@ function renderLeft() {
       },
         el('div', { class: 'top' },
           el('span', { class: 'mpill ' + ep.method }, ep.method),
-          el('span', { class: 'path mono' }, ep.path),
+          el('span', { class: 'path mono' }, ep.resource + '.' + ep.action),
         ),
         el('div', { class: 'meta' },
-          el('span', null, ep.host + ' · ' + ep.count + ' call' + (ep.count === 1 ? '' : 's') + ' · ' + ep.avgTimeMs + ' ms'),
+          el('span', { class: 'mono', style: 'font-size:12.5px;' }, ep.path),
           el('span', { class: 'pill ' + ep.trace.level }, ep.protocol),
         )
       ));
@@ -532,30 +858,6 @@ function renderLeft() {
         )
       ));
     }
-  } else if (mode === 'generate') {
-    const items = [
-      { id: 'ts', title: 'TypeScript SDK', desc: 'Typed client, flows & auto-pagination' },
-      { id: 'mcp', title: 'MCP Server', desc: 'Zero-dep stdio tools for AI agents' },
-      { id: 'openapi', title: 'OpenAPI 3.1', desc: 'Standard spec + x-surveyor extensions' },
-      { id: 'python', title: 'Python SDK', desc: 'httpx client + TypedDicts + flows' },
-      { id: 'overrides', title: 'Overrides JSON', desc: 'Rename resources, ignore paths, preview live' },
-    ];
-    for (const it of items) {
-      list.append(el('div', {
-        class: 'item' + (genTarget === it.id ? ' selected' : ''),
-        onclick: () => {
-          genTarget = it.id;
-          if (it.id !== 'overrides') diskOutDir = './generated-' + blueprint.serviceName + '-' + it.id;
-          genFiles = [];
-          diskResult = null;
-          diskError = '';
-          render();
-        },
-      },
-        el('div', { class: 'top' }, el('span', { class: 'path' }, it.title)),
-        el('div', { class: 'meta' }, it.desc)
-      ));
-    }
   } else if (mode === 'verify') {
     list.append(
       el('div', { class: 'item selected' },
@@ -584,6 +886,8 @@ function card(label, value, small) {
 
 function renderEndpointDetail(right, ep) {
   const pct = Math.round(ep.trace.confidence * 100);
+  const tsCall = formatTsCall(ep);
+  const tsPag = formatTsPaginationCall(ep);
   const statusChips = Object.entries(ep.statuses || {}).map(([code, n]) =>
     el('span', { class: 'pill ' + (code.startsWith('2') ? 'ok' : code.startsWith('4') || code.startsWith('5') ? 'err' : '') }, code + ' x' + n)
   );
@@ -591,13 +895,13 @@ function renderEndpointDetail(right, ep) {
   if (ep.requestMime) statusChips.push(el('span', { class: 'pill' }, 'req: ' + ep.requestMime));
 
   const devRows = [
-    ['Generated ID', ep.id],
-    ['Trace', ep.trace.level + ' (' + pct + '%) — ' + ep.trace.reason],
-    ep.pagination ? ['Pagination', ep.pagination.strategy + ' (items: ' + ep.pagination.itemsPath + ')'] : null,
-    ep.rateLimit ? ['Rate limit', ep.rateLimit.trace.evidence.join(', ')] : null,
-    ep.pathParams.length ? ['Path params', ep.pathParams.map((p) => p.name + ': ' + p.type).join(', ')] : null,
+    ['TypeScript', el('code', { class: 'mono' }, tsCall)],
+    tsPag ? ['TS Auto-paginate', el('code', { class: 'mono' }, tsPag)] : null,
+    ['MCP Tool', el('code', { class: 'mono' }, formatMcpToolName(blueprint, ep))],
+    ['Python', el('code', { class: 'mono' }, formatPythonCall(ep))],
+    ep.pathParams.length ? ['Path params', ep.pathParams.map((p) => p.name + ': ' + p.type + ' (' + p.trace.reason + ')').join(' · ')] : null,
     ep.queryParams.length ? ['Query params', ep.queryParams.map((q) => q.name + (q.required ? '' : '?')).join(', ')] : null,
-    ep.headers.length ? ['Request headers', ep.headers.map((h) => h.name).join(', ')] : null,
+    ['Inference trace', ep.trace.level + ' (' + pct + '%) — ' + ep.trace.reason],
   ].filter(Boolean);
 
   const schemaRows = detailTab === 'req' ? flattenSchema(ep.requestSchema, '$', []) : flattenSchema(ep.responseSchema, '$', []);
@@ -605,25 +909,25 @@ function renderEndpointDetail(right, ep) {
   right.append(el('div', { class: 'detail' },
     el('div', { class: 'title' },
       el('span', { class: 'mpill ' + ep.method }, ep.method),
-      el('h2', { class: 'mono' }, ep.path),
+      el('h2', { class: 'mono' }, 'client.' + ep.resource + '.' + ep.action + '()'),
       el('span', { class: 'spacer' }),
-      el('button', { onclick: async (e) => {
-        await navigator.clipboard.writeText(ep.id);
-        e.target.textContent = 'Copied';
-        setTimeout(() => { e.target.textContent = 'Copy ID'; }, 1200);
-      } }, 'Copy ID'),
-      el('button', { onclick: () => { mode = 'generate'; render(); } }, 'Generate SDK'),
+      el('button', { onclick: (e) => copyWithFeedback(e.currentTarget, tsCall, 'Copy TS call') }, 'Copy TS call'),
+      el('button', { class: 'primary', onclick: () => {
+        mode = 'forge';
+        render();
+        if (genTarget !== 'overrides' && !genFiles.length && !genLoading) void loadGeneratedPreview();
+      } }, 'Open in Forge'),
     ),
-    el('div', { class: 'sub muted' }, ep.host + ' · ' + ep.protocol),
+    el('div', { class: 'sub muted mono' }, ep.host + ep.path),
     el('div', { class: 'cards' },
-      card('Calls', ep.count),
-      card('Average', ep.avgTimeMs + ' ms'),
-      card('Slowest', ep.maxTimeMs + ' ms'),
+      card('SDK Method', ep.resource + '.' + ep.action, true),
+      card('Protocol', ep.protocol, true),
+      card('Pagination', ep.pagination ? ep.pagination.strategy : 'none', true),
       card('Confidence', pct + '% (' + ep.trace.level + ')', true),
     ),
     el('div', { class: 'chips' }, statusChips),
     el('div', { class: 'hdrs' },
-      el('div', { class: 'label' }, 'Blueprint analysis for developers'),
+      el('div', { class: 'label' }, 'Generated integrations & Forge decisions'),
       ...devRows.map(([k, v]) => el('div', { class: 'kv' }, el('span', { class: 'k' }, k), el('span', null, v)))
     ),
     el('div', { class: 'panel' },
@@ -631,31 +935,40 @@ function renderEndpointDetail(right, ep) {
         el('div', { class: 'seg' },
           el('button', { class: detailTab === 'res' ? 'active' : '', onclick: () => { detailTab = 'res'; render(); } }, 'Response fields'),
           el('button', { class: detailTab === 'req' ? 'active' : '', onclick: () => { detailTab = 'req'; render(); } }, 'Request fields'),
+          el('button', { class: detailTab === 'types' ? 'active' : '', onclick: () => { detailTab = 'types'; render(); } }, 'TS Types'),
           el('button', { class: detailTab === 'sample' ? 'active' : '', onclick: () => { detailTab = 'sample'; render(); } }, 'Sample JSON'),
         )
       ),
-      detailTab === 'sample'
+      detailTab === 'types'
         ? el('div', { style: 'padding:14px;' },
-            el('pre', { class: 'codebox' }, JSON.stringify(ep.sampleResponse ?? ep.sampleRequest ?? { note: 'No sample captured' }, null, 2))
+            el('div', { class: 'row', style: 'margin-bottom:8px; justify-content:space-between;' },
+              el('span', { class: 'muted', style: 'font-size:13.5px;' }, 'Generated TypeScript contract'),
+              el('button', { onclick: (e) => copyWithFeedback(e.currentTarget, buildEndpointTsPreview(ep), 'Copy types') }, 'Copy types')
+            ),
+            el('pre', { class: 'codebox' }, buildEndpointTsPreview(ep))
           )
-        : schemaRows.length
-          ? el('div', { class: 'tablewrap' },
-              el('table', null,
-                el('thead', null, el('tr', null, el('th', null, 'Field'), el('th', null, 'Type'), el('th', null, 'Present'), el('th', null, 'Examples'))),
-                el('tbody', null, schemaRows.map(({ path, node }) =>
-                  el('tr', null,
-                    el('td', { class: 'mono' }, path),
-                    el('td', null, node.types.map((t) => el('span', { class: 'pill t t-' + t, style: 'margin-right:4px;' }, t))),
-                    el('td', null,
-                      el('span', { class: 'bar' + (node.required ? '' : ' partial') }, el('i', { style: 'width:' + Math.round(node.presence * 100) + '%' })),
-                      Math.round(node.presence * 100) + '%'
-                    ),
-                    el('td', { class: 'examples mono' }, (node.examples || []).join(', ') || '-')
-                  )
-                ))
-              )
+        : detailTab === 'sample'
+          ? el('div', { style: 'padding:14px;' },
+              el('pre', { class: 'codebox' }, JSON.stringify(ep.sampleResponse ?? ep.sampleRequest ?? { note: 'No sample captured' }, null, 2))
             )
-          : el('div', { class: 'empty' }, 'No ' + (detailTab === 'req' ? 'request' : 'response') + ' schema recorded.')
+          : schemaRows.length
+            ? el('div', { class: 'tablewrap' },
+                el('table', null,
+                  el('thead', null, el('tr', null, el('th', null, 'Field'), el('th', null, 'Type'), el('th', null, 'Present'), el('th', null, 'Examples'))),
+                  el('tbody', null, schemaRows.map(({ path, node }) =>
+                    el('tr', null,
+                      el('td', { class: 'mono' }, path),
+                      el('td', null, node.types.map((t) => el('span', { class: 'pill t t-' + t, style: 'margin-right:4px;' }, t))),
+                      el('td', null,
+                        el('span', { class: 'bar' + (node.required ? '' : ' partial') }, el('i', { style: 'width:' + Math.round(node.presence * 100) + '%' })),
+                        Math.round(node.presence * 100) + '%'
+                      ),
+                      el('td', { class: 'examples mono' }, (node.examples || []).join(', ') || '-')
+                    )
+                  ))
+                )
+              )
+            : el('div', { class: 'empty' }, 'No ' + (detailTab === 'req' ? 'request' : 'response') + ' schema recorded.')
     )
   ));
 }
@@ -678,67 +991,20 @@ function renderRight() {
       },
     },
       el('img', { src: 'data:image/svg+xml,${LOGO_SVG}', width: 76, height: 76, alt: 'Surveyor Forge' }),
-      el('div', { class: 'big' }, 'Waiting for a Surveyor recording'),
-      el('p', null, 'Click "Send to Forge" in Surveyor, or drop an exported JSON / blueprint.json file here.'),
+      el('div', { class: 'big' }, 'Turn Surveyor traffic into working integrations'),
+      el('p', { style: 'max-width:520px; margin:0 auto;' }, 'Surveyor records & documents traffic. Surveyor Forge generates Auth Recipes, typed TypeScript/Python SDKs, MCP servers, and OpenAPI 3.1 specs.'),
+      el('div', { class: 'stepstrip' },
+        el('span', { class: 'stat' }, '1. Send from Surveyor'),
+        el('span', { class: 'stat' }, '2. Inspect Auth & SDK Map'),
+        el('span', { class: 'stat' }, '3. Write to project or MCP'),
+      ),
       el('div', { style: 'margin-top:16px;' }, el('span', { class: 'btn primary' }, 'Choose JSON file')),
       loadError ? el('p', { class: 'err', style: 'margin-top:12px;' }, loadError) : null
     ));
     return;
   }
 
-  if (mode === 'endpoints') {
-    const ep = blueprint.endpoints.find((e) => e.key === selectedKey) || blueprint.endpoints[0];
-    if (ep) renderEndpointDetail(right, ep);
-    else right.append(el('div', { class: 'empty' }, 'No API endpoints found in this recording.'));
-  } else if (mode === 'flows') {
-    const f = blueprint.flows.find((x) => x.name === selectedFlow) || blueprint.flows[0];
-    if (!f) {
-      right.append(el('div', { class: 'empty' }, 'No multi-step flows detected.'));
-      return;
-    }
-    right.append(el('div', { class: 'sectioncard' },
-      el('h2', null, f.label, ' ', el('span', { class: 'pill ' + f.trace.level }, f.trace.level + ' ' + Math.round(f.trace.confidence * 100) + '%')),
-      el('p', { class: 'muted' }, f.trace.reason),
-      el('div', { style: 'margin-top:16px;' },
-        f.calls.map((c) => el('div', { class: 'flowstep' },
-          el('span', { class: 'wp' }, String(c.index + 1)),
-          el('div', null,
-            el('div', { class: 'row' }, el('span', { class: 'mpill ' + c.method }, c.method), el('code', { class: 'mono' }, c.path)),
-            ...c.bindings.map((b) => el('div', { class: 'muted', style: 'font-size:13.5px; margin-top:4px;' },
-              'uses ', el('code', null, b.fromPath), ' from step ' + (b.fromCallIndex + 1) + ' → ', el('code', null, b.toTarget + '.' + b.toLocation), ' ', el('span', { class: 'pill ' + b.trace.level }, b.trace.level)
-            ))
-          )
-        ))
-      )
-    ));
-  } else if (mode === 'auth') {
-    const h = blueprint.auth.hosts.find((x) => x.host === selectedHost) || blueprint.auth.hosts[0];
-    if (!h) return;
-    right.append(
-      el('div', { class: 'sectioncard' },
-        el('h2', null, 'Auth Recipe: ' + h.host),
-        el('div', { class: 'chips' },
-          el('span', { class: 'pill ' + h.trace.level }, h.strategy + ' (' + Math.round(h.trace.confidence * 100) + '%)'),
-          h.csrfCookie ? el('span', { class: 'pill' }, 'CSRF: ' + h.csrfCookie + ' -> ' + (h.csrfHeader || '?')) : null,
-          el('span', { class: 'pill' }, 'refresh: ' + h.refresh.strategy),
-        ),
-        el('p', { class: 'muted' }, h.trace.reason),
-        h.requiredInputs.length ? el('table', null,
-          el('thead', null, el('tr', null, el('th', null, 'Input'), el('th', null, 'Env variable'), el('th', null, 'Target'), el('th', null, 'Description'))),
-          el('tbody', null, h.requiredInputs.map((i) => el('tr', null,
-            el('td', { class: 'mono' }, i.name),
-            el('td', { class: 'mono' }, i.envVar),
-            el('td', { class: 'mono' }, i.target + ':' + i.location),
-            el('td', null, i.description)
-          )))
-        ) : el('p', { class: 'muted' }, 'No required inputs detected.')
-      ),
-      h.gaps.length ? el('div', { class: 'sectioncard' },
-        el('h3', null, 'Gaps & warnings'),
-        el('ul', null, h.gaps.map((g) => el('li', null, g)))
-      ) : null
-    );
-  } else if (mode === 'generate') {
+  if (mode === 'forge') {
     if (genTarget === 'overrides') {
       const ta = el('textarea', null, overridesText);
       ta.addEventListener('input', () => { overridesText = ta.value; });
@@ -753,6 +1019,7 @@ function renderRight() {
               const res = await fetch('/api/preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: overridesText });
               if (!res.ok) throw new Error(await res.text());
               blueprint = await res.json();
+              genFiles = [];
               status.textContent = 'Preview updated.';
               render();
             } catch (err) { status.textContent = 'Error: ' + err.message; }
@@ -771,49 +1038,64 @@ function renderRight() {
       return;
     }
 
-    const status = el('span', { class: 'muted' });
-    const previewCard = el('div', { class: 'sectioncard' },
-      el('h2', null, 'Generate & Integrate — ' + genTarget.toUpperCase()),
-      el('div', { class: 'row' },
-        el('label', { class: 'row', style: 'gap:6px;' },
-          el('input', { type: 'checkbox', checked: genStandalone, onchange: (e) => { genStandalone = e.target.checked; } }),
-          'Standalone (zero deps)'
-        ),
-        el('button', { class: 'primary', onclick: async () => {
-          status.textContent = 'Generating...';
-          const res = await fetch('/api/generate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ target: genTarget, standalone: genStandalone }) });
-          if (!res.ok) { status.textContent = 'Error generating'; return; }
-          genFiles = (await res.json()).files || [];
-          genSelected = 0;
-          render();
-        } }, 'Preview files'),
-        genFiles.length ? el('button', { onclick: () => {
-          const blob = new Blob([JSON.stringify({ serviceName: blueprint.serviceName, target: genTarget, standalone: genStandalone, files: genFiles }, null, 2)], { type: 'application/json' });
-          const a = document.createElement('a');
-          a.href = URL.createObjectURL(blob);
-          a.download = blueprint.serviceName + '-' + genTarget + '-bundle.json';
-          a.click();
-          URL.revokeObjectURL(a.href);
-        } }, 'Download bundle JSON') : null,
-        status
-      ),
-      genFiles.length ? el('div', null,
-        el('div', { class: 'file-list' },
-          genFiles.map((f, idx) => el('button', { class: idx === genSelected ? 'primary' : '', onclick: () => { genSelected = idx; render(); } }, f.path))
-        ),
-        el('div', { class: 'row', style: 'margin-bottom:8px;' },
-          el('code', null, genFiles[genSelected].path),
-          el('button', { onclick: async (e) => {
-            await navigator.clipboard.writeText(genFiles[genSelected].content);
-            e.target.textContent = 'Copied';
-            setTimeout(() => { e.target.textContent = 'Copy file'; }, 1200);
-          } }, 'Copy file')
-        ),
-        el('pre', { class: 'codebox' }, genFiles[genSelected].content)
-      ) : null
+    const meta = TARGET_META[genTarget] || TARGET_META.ts;
+    const quickStart = buildQuickStartSnippet(blueprint, genTarget);
+
+    const cardsRow = el('div', { class: 'cards' },
+      card('Auth Recipe', blueprint.auth.strategy, true),
+      card('SDK Methods', blueprint.endpoints.length),
+      card('Flows', blueprint.flows.length),
+      card('Generated Files', genLoading ? '...' : genFiles.length),
     );
 
-    const diskCard = el('div', { class: 'sectioncard' },
+    const quickCard = el('div', { class: 'sectioncard' },
+      el('div', { class: 'row', style: 'justify-content:space-between; margin-bottom:10px;' },
+        el('h3', { style: 'margin:0;' }, 'Quick Start — ' + meta.title),
+        el('button', { onclick: (e) => copyWithFeedback(e.currentTarget, quickStart, 'Copy snippet') }, 'Copy snippet'),
+      ),
+      el('pre', { class: 'codebox' }, quickStart),
+    );
+
+    const previewCard = el('div', { class: 'sectioncard' },
+      el('div', { class: 'row', style: 'justify-content:space-between; margin-bottom:10px;' },
+        el('h3', { style: 'margin:0;' }, 'Live Generated Files — ' + meta.title),
+        el('div', { class: 'row' },
+          el('label', { class: 'row', style: 'gap:6px;' },
+            el('input', { type: 'checkbox', checked: genStandalone, onchange: (e) => {
+              genStandalone = e.target.checked;
+              void loadGeneratedPreview();
+            } }),
+            'Standalone (zero deps)'
+          ),
+          genFiles.length ? el('button', { onclick: () => {
+            const blob = new Blob([JSON.stringify({ serviceName: blueprint.serviceName, target: genTarget, standalone: genStandalone, files: genFiles }, null, 2)], { type: 'application/json' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = blueprint.serviceName + '-' + genTarget + '-bundle.json';
+            a.click();
+            URL.revokeObjectURL(a.href);
+          } }, 'Download bundle JSON') : null,
+          genFiles.length ? el('button', { onclick: (e) => copyWithFeedback(e.currentTarget, genFiles[genSelected].content, 'Copy file') }, 'Copy file') : null,
+        )
+      ),
+      genLoading
+        ? el('p', { class: 'muted' }, 'Generating preview...')
+        : genError
+          ? el('p', { class: 'err' }, genError)
+          : genFiles.length
+            ? el('div', null,
+                el('div', { class: 'file-list' },
+                  genFiles.map((f, idx) => el('button', { class: idx === genSelected ? 'primary' : '', onclick: () => { genSelected = idx; render(); } }, f.path))
+                ),
+                el('div', { class: 'row', style: 'margin-bottom:8px;' },
+                  el('code', { class: 'mono' }, genFiles[genSelected].path),
+                ),
+                el('pre', { class: 'codebox' }, genFiles[genSelected].content)
+              )
+            : el('p', { class: 'muted' }, 'No files generated yet.')
+    );
+
+    const diskCard = el('div', { class: 'sectioncard', id: 'diskExportCard' },
       el('h3', null, 'Write directly to project folder'),
       el('div', { class: 'row' },
         el('input', { type: 'text', value: diskOutDir, style: 'min-width:280px; flex:1;', oninput: (e) => { diskOutDir = e.target.value; } }),
@@ -832,7 +1114,13 @@ function renderRight() {
       diskError ? el('p', { class: 'err' }, diskError) : null,
       diskResult ? el('div', { style: 'margin-top:10px;' },
         el('p', { class: 'ok' }, 'Written ' + diskResult.written.length + ' file(s) to ', el('code', null, diskResult.outDir)),
-        diskResult.mcpConfig ? el('pre', { class: 'codebox' }, JSON.stringify(diskResult.mcpConfig, null, 2)) : null
+        diskResult.mcpConfig ? el('div', null,
+          el('div', { class: 'row', style: 'margin-bottom:8px; justify-content:space-between;' },
+            el('span', { class: 'muted', style: 'font-size:13.5px;' }, 'Add to your MCP client config:'),
+            el('button', { onclick: (e) => copyWithFeedback(e.currentTarget, JSON.stringify(diskResult.mcpConfig, null, 2), 'Copy mcpServers') }, 'Copy mcpServers')
+          ),
+          el('pre', { class: 'codebox' }, JSON.stringify(diskResult.mcpConfig, null, 2))
+        ) : null
       ) : null
     );
 
@@ -859,7 +1147,102 @@ function renderRight() {
       webhookResult ? el('p', { class: webhookResult.ok ? 'ok' : 'err' }, 'HTTP ' + webhookResult.status + (webhookResult.ok ? ' — delivered' : ' — rejected')) : null
     );
 
-    right.append(previewCard, diskCard, whCard);
+    right.append(cardsRow, quickCard, previewCard, diskCard, whCard);
+  } else if (mode === 'sdk') {
+    const ep = blueprint.endpoints.find((e) => e.key === selectedKey) || blueprint.endpoints[0];
+    if (ep) renderEndpointDetail(right, ep);
+    else right.append(el('div', { class: 'empty' }, 'No SDK methods found in this recording.'));
+  } else if (mode === 'flows') {
+    const f = blueprint.flows.find((x) => x.name === selectedFlow) || blueprint.flows[0];
+    if (!f) {
+      right.append(el('div', { class: 'empty' }, 'No multi-step flows detected.'));
+      return;
+    }
+    const flowSnippet = formatFlowCall(f);
+    right.append(el('div', { class: 'sectioncard' },
+      el('div', { class: 'row', style: 'justify-content:space-between; margin-bottom:8px;' },
+        el('h2', { style: 'margin:0;' }, f.label, ' ', el('span', { class: 'pill ' + f.trace.level }, f.trace.level + ' ' + Math.round(f.trace.confidence * 100) + '%')),
+        el('button', { onclick: (e) => copyWithFeedback(e.currentTarget, flowSnippet, 'Copy TS flow call') }, 'Copy TS flow call'),
+      ),
+      el('p', { class: 'muted', style: 'margin-top:0;' }, f.trace.reason),
+      el('pre', { class: 'codebox', style: 'margin-bottom:18px;' }, flowSnippet),
+      el('div', { style: 'margin-top:12px;' },
+        f.calls.map((c) => el('div', { class: 'flowstep' },
+          el('span', { class: 'wp' }, String(c.index + 1)),
+          el('div', null,
+            el('div', { class: 'row' },
+              el('span', { class: 'mpill ' + c.method }, c.method),
+              el('strong', { class: 'mono' }, c.resource + '.' + c.action),
+              el('code', { class: 'mono muted' }, c.path),
+            ),
+            ...c.bindings.map((b) => el('div', { class: 'muted', style: 'font-size:13.5px; margin-top:4px;' },
+              'uses ', el('code', null, b.fromPath), ' from step ' + (b.fromCallIndex + 1) + ' → ', el('code', null, b.toTarget + '.' + b.toLocation), ' ', el('span', { class: 'pill ' + b.trace.level }, b.trace.level)
+            ))
+          )
+        ))
+      )
+    ));
+  } else if (mode === 'auth') {
+    const h = blueprint.auth.hosts.find((x) => x.host === selectedHost) || blueprint.auth.hosts[0];
+    if (!h) return;
+    const envBlock = buildEnvTemplate(blueprint, h);
+    const authSnippet = buildAuthSnippet(blueprint);
+    right.append(
+      el('div', { class: 'sectioncard' },
+        el('div', { class: 'row', style: 'justify-content:space-between; margin-bottom:10px;' },
+          el('h2', { style: 'margin:0;' }, 'Auth Recipe: ' + h.host),
+          el('div', { class: 'row' },
+            el('button', { onclick: (e) => copyWithFeedback(e.currentTarget, envBlock, 'Copy .env template') }, 'Copy .env template'),
+            el('button', { onclick: (e) => copyWithFeedback(e.currentTarget, authSnippet, 'Copy TS auth snippet') }, 'Copy TS auth snippet'),
+          )
+        ),
+        el('div', { class: 'chips' },
+          el('span', { class: 'pill ' + h.trace.level }, h.strategy + ' (' + Math.round(h.trace.confidence * 100) + '%)'),
+          h.csrfCookie ? el('span', { class: 'pill' }, 'CSRF: ' + h.csrfCookie + ' -> ' + (h.csrfHeader || '?')) : null,
+          el('span', { class: 'pill' }, 'refresh: ' + h.refresh.strategy),
+          h.hasLocalSession ? el('span', { class: 'pill ok' }, 'localSession attached') : null,
+        ),
+        el('p', { class: 'muted' }, h.trace.reason),
+        h.requiredInputs.length ? el('table', null,
+          el('thead', null, el('tr', null, el('th', null, 'Input'), el('th', null, 'Env variable'), el('th', null, 'Target'), el('th', null, 'Description'))),
+          el('tbody', null, h.requiredInputs.map((i) => el('tr', null,
+            el('td', { class: 'mono' }, i.name),
+            el('td', { class: 'mono' }, i.envVar),
+            el('td', { class: 'mono' }, i.target + ':' + i.location),
+            el('td', null, i.description)
+          )))
+        ) : el('p', { class: 'muted' }, 'No required inputs detected.')
+      ),
+      h.steps && h.steps.length ? el('div', { class: 'sectioncard' },
+        el('h3', null, 'Auth steps (' + h.steps.length + ')'),
+        el('div', { style: 'margin-top:12px;' },
+          h.steps.map((step, idx) => el('div', { class: 'flowstep' },
+            el('span', { class: 'wp' }, String(idx + 1)),
+            el('div', null,
+              el('div', { class: 'row' },
+                el('span', { class: 'pill medium' }, step.role),
+                el('span', { class: 'mpill ' + step.method }, step.method),
+                el('code', { class: 'mono' }, step.path),
+              ),
+              step.inputBindings && step.inputBindings.length
+                ? el('div', { class: 'muted', style: 'font-size:13.5px; margin-top:4px;' },
+                    'sends: ', step.inputBindings.map((b) => b.inputName + ' → ' + b.target + '.' + b.location).join(', ')
+                  )
+                : null,
+              step.extractors && step.extractors.length
+                ? el('div', { class: 'muted', style: 'font-size:13.5px; margin-top:4px;' },
+                    'extracts: ', step.extractors.map((ex) => ex.source + ': ' + ex.from + ' → ' + ex.target + (ex.targetName ? ' (' + ex.targetName + ')' : '')).join(', ')
+                  )
+                : null,
+            )
+          ))
+        )
+      ) : null,
+      h.gaps.length ? el('div', { class: 'sectioncard' },
+        el('h3', null, 'Gaps & warnings'),
+        el('ul', null, h.gaps.map((g) => el('li', null, g)))
+      ) : null
+    );
   } else if (mode === 'verify') {
     const status = el('span', { class: 'muted' });
     right.append(el('div', { class: 'sectioncard' },
