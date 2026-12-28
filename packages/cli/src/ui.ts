@@ -4,7 +4,7 @@ import { buildOpenApiSpec } from '@surveyor-forge/target-openapi';
 import { buildMcpClientConfig, pushToWebhook, writeFilesToDirectory } from './destinations.js';
 import { verifyBlueprint } from './verify.js';
 
-export const UI_VERSION = '0.3.0';
+export const UI_VERSION = '0.3.1';
 
 const LOGO_SVG = encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3fd69c"/><stop offset="1" stop-color="#1b8a56"/></linearGradient><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbbf24"/><stop offset="1" stop-color="#d97706"/></linearGradient></defs><g fill="none" stroke="url(#g)" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"><path d="M58 10 C92 8 120 34 116 68 C112 100 80 120 50 112 C22 104 8 78 14 50 C20 24 36 12 58 10Z"/><path d="M72 28 C94 28 106 48 102 68 C98 88 78 100 58 94 C38 88 30 68 38 52 C44 38 56 28 72 28Z"/></g><path d="M71 42 L73.6 48.4 L80 51 L73.6 53.6 L71 60 L68.4 53.6 L62 51 L68.4 48.4 Z" fill="#f59e0b"/><path d="M50 64 H88 V70 C88 74 84 76 79 77 L81 84 H87 V89 H55 V84 H61 L63 77 C56 76 50 71 46 66 C48 64.6 49 64 50 64 Z" fill="url(#f)"/></svg>`,
@@ -54,6 +54,7 @@ function renderUiHtml(): string {
     --accent-weak: #e7f2ec;
     --amber: #f59e0b;
     --amber-weak: #fff1d0;
+    --amber-ink: #8a5a00;
     --danger: #d6402b;
     --danger-weak: #fde9e5;
     --ok: #17803d;
@@ -86,6 +87,7 @@ function renderUiHtml(): string {
       --accent-weak: #14291f;
       --amber: #fbbf24;
       --amber-weak: #3a2c0a;
+      --amber-ink: #e9bd5a;
       --danger: #ff7a66;
       --danger-weak: #3a1f1b;
       --ok: #5fd08a;
@@ -112,15 +114,15 @@ function renderUiHtml(): string {
   button, input, select, textarea { font: inherit; color: inherit; }
   button, .btn {
     display: inline-flex; align-items: center; gap: 6px;
-    padding: 7px 14px; border: 1px solid var(--line); border-radius: 10px;
+    padding: 5px 12px; font-size: 13.5px; line-height: 1.35; border: 1px solid var(--line); border-radius: 9px;
     background: var(--surface); cursor: pointer; transition: border-color .12s, background .12s; white-space: nowrap;
   }
   button:hover, .btn:hover { border-color: var(--accent); background: var(--accent-weak); }
-  button.primary, .btn.primary { background: var(--amber); border-color: var(--amber); color: #2b1d00; font-weight: 700; }
+  button.primary, .btn.primary { background: var(--amber); border-color: var(--amber); color: #2b1d00; font-weight: 600; }
   button.primary:hover, .btn.primary:hover { filter: brightness(.95); background: var(--amber); }
   button:disabled { opacity: .5; cursor: default; }
   input[type=text], input[type=search], input[type=password], select {
-    padding: 7px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+    padding: 5px 10px; font-size: 13.5px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface);
   }
   input:focus, select:focus, button:focus-visible, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
   input[type=checkbox] { accent-color: var(--accent); }
@@ -150,8 +152,18 @@ function renderUiHtml(): string {
   #summary { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
   .stat { padding: 3px 12px; border-radius: 999px; background: var(--panel); font-size: 14px; white-space: nowrap; }
   .stat b { font-variant-numeric: tabular-nums; }
-  .stat.live { background: var(--ok-weak); color: var(--ok); font-weight: 600; display: inline-flex; align-items: center; gap: 7px; }
-  .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .sitepill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 11px; border-radius: 999px;
+    background: var(--accent-weak); color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 13px; font-weight: 600; white-space: nowrap;
+  }
+  .sitebanner {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+    flex-wrap: wrap; margin: 0 0 14px;
+  }
+  .sitebanner h2 { margin: 0; font-size: 20px; letter-spacing: -.01em; overflow-wrap: anywhere; }
   .rolepill {
     display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px;
     background: var(--amber-weak); color: var(--t-number);
@@ -184,7 +196,7 @@ function renderUiHtml(): string {
 
   .modebar { padding: 12px 14px 0; }
   .seg { display: inline-flex; background: var(--panel); border-radius: 9px; padding: 3px; gap: 2px; flex-wrap: wrap; }
-  .seg button { border: 0; background: none; padding: 5px 12px; border-radius: 7px; color: var(--muted); font-size: 14px; }
+  .seg button { border: 0; background: none; padding: 4px 12px; border-radius: 7px; color: var(--muted); font-size: 13.5px; }
   .seg button.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow); }
   .seg button:hover { background: none; color: var(--text); }
   .seg button.active:hover { background: var(--surface); }
@@ -211,7 +223,7 @@ function renderUiHtml(): string {
   .detail .title { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .detail h2 { margin: 0; font-size: 21px; overflow-wrap: anywhere; letter-spacing: -.01em; }
   .detail .title .spacer { flex: 1; }
-  .detail .title button { padding: 5px 12px; font-size: 13.5px; }
+  .sectioncard button, .detail .title button { padding: 4px 10px; font-size: 13px; border-radius: 8px; }
   .detail .sub { margin: 4px 0 18px; }
 
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 12px; margin-bottom: 16px; }
@@ -266,12 +278,24 @@ function renderUiHtml(): string {
   .mpill.PUT, .mpill.PATCH { --c: var(--m-put); }
   .mpill.DELETE { --c: var(--m-delete); }
 
-  .wp { display: inline-grid; place-items: center; min-width: 26px; height: 26px; border-radius: 50%; background: var(--amber); color: #2b1d00; font-weight: 800; font-size: 13px; flex: none; }
+  .wp {
+    display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 2px;
+    border-radius: 7px; border: 0; background: color-mix(in srgb, var(--amber) 22%, var(--surface));
+    color: var(--amber-ink); font: 700 12.5px/1 ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-variant-numeric: tabular-nums; flex: none;
+  }
   .flowstep { display: flex; gap: 12px; align-items: flex-start; position: relative; padding-bottom: 14px; }
   .flowstep:not(:last-child)::after { content: ''; position: absolute; left: 12px; top: 28px; bottom: 0; border-left: 2px dashed color-mix(in srgb, var(--amber) 75%, transparent); }
   .codebox { margin: 0; padding: 14px 16px; overflow: auto; max-height: 52vh; background: var(--panel); border-radius: 8px; line-height: 1.55; white-space: pre; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .file-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+  .file-list button {
+    padding: 3px 10px; font-size: 12.5px; border-radius: 7px;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  .file-list button.active {
+    background: var(--accent-weak); border-color: var(--accent); color: var(--accent); font-weight: 600;
+  }
   .ok { color: var(--ok); font-weight: 600; }
   .err { color: var(--danger); font-weight: 600; }
 
@@ -289,7 +313,6 @@ function renderUiHtml(): string {
   <div id="summary"></div>
   <span class="spacer"></span>
   <div class="actions">
-    <span class="stat live" id="liveBadge" hidden><span class="live-dot"></span>Live</span>
     <label class="btn" style="cursor:pointer;">
       Load JSON
       <input id="fileInput" type="file" accept=".json,application/json" hidden>
@@ -744,6 +767,11 @@ function filteredEndpoints() {
   });
 }
 
+function primarySiteHost(bp) {
+  if (!bp) return '';
+  return (bp.auth && bp.auth.primaryHost) || (bp.hosts && bp.hosts[0] && bp.hosts[0].host) || bp.serviceName;
+}
+
 function renderSummary() {
   const s = document.getElementById('summary');
   s.replaceChildren();
@@ -753,7 +781,14 @@ function renderSummary() {
     s.append(el('span', { class: 'stat muted' }, 'No recording loaded'));
     return;
   }
+  const siteHost = primarySiteHost(blueprint);
+  const allHosts = (blueprint.hosts || []).map((h) => h.host);
+  const extraCount = allHosts.length > 1 ? allHosts.length - 1 : 0;
   s.append(
+    el('span', { class: 'sitepill', title: 'Target API host(s): ' + allHosts.join(', ') },
+      siteHost,
+      extraCount ? el('span', { class: 'muted', style: 'font-family:system-ui,sans-serif; font-weight:500;' }, '+' + extraCount) : null,
+    ),
     el('span', { class: 'stat' }, el('b', null, String(blueprint.source.totalEndpoints)), ' SDK methods'),
     blueprint.source.filteredStaticEndpoints
       ? el('span', { class: 'stat muted' }, String(blueprint.source.filteredStaticEndpoints) + ' static filtered')
@@ -1040,6 +1075,23 @@ function renderRight() {
 
     const meta = TARGET_META[genTarget] || TARGET_META.ts;
     const quickStart = buildQuickStartSnippet(blueprint, genTarget);
+    const primaryHost = primarySiteHost(blueprint);
+    const primaryHostInfo = (blueprint.hosts || []).find((h) => h.host === primaryHost) || (blueprint.hosts && blueprint.hosts[0]);
+    const otherHosts = (blueprint.hosts || []).filter((h) => h.host !== primaryHost);
+
+    const siteBanner = el('div', { class: 'sitebanner' },
+      el('div', null,
+        el('h2', null, 'API Integration — ', el('span', { class: 'mono' }, primaryHost)),
+        el('div', { class: 'muted mono', style: 'font-size:13px; margin-top:2px;' },
+          (primaryHostInfo && primaryHostInfo.baseUrl ? primaryHostInfo.baseUrl + ' · ' : '') + 'service: ' + blueprint.serviceName
+        ),
+      ),
+      otherHosts.length
+        ? el('div', { class: 'chips', style: 'margin:0;' },
+            otherHosts.map((h) => el('span', { class: 'pill mono', style: 'font-size:12px;' }, '+ ' + h.host))
+          )
+        : null,
+    );
 
     const cardsRow = el('div', { class: 'cards' },
       card('Auth Recipe', blueprint.auth.strategy, true),
@@ -1085,7 +1137,7 @@ function renderRight() {
           : genFiles.length
             ? el('div', null,
                 el('div', { class: 'file-list' },
-                  genFiles.map((f, idx) => el('button', { class: idx === genSelected ? 'primary' : '', onclick: () => { genSelected = idx; render(); } }, f.path))
+                  genFiles.map((f, idx) => el('button', { class: idx === genSelected ? 'active' : '', onclick: () => { genSelected = idx; render(); } }, f.path))
                 ),
                 el('div', { class: 'row', style: 'margin-bottom:8px;' },
                   el('code', { class: 'mono' }, genFiles[genSelected].path),
@@ -1147,7 +1199,7 @@ function renderRight() {
       webhookResult ? el('p', { class: webhookResult.ok ? 'ok' : 'err' }, 'HTTP ' + webhookResult.status + (webhookResult.ok ? ' — delivered' : ' — rejected')) : null
     );
 
-    right.append(cardsRow, quickCard, previewCard, diskCard, whCard);
+    right.append(siteBanner, cardsRow, quickCard, previewCard, diskCard, whCard);
   } else if (mode === 'sdk') {
     const ep = blueprint.endpoints.find((e) => e.key === selectedKey) || blueprint.endpoints[0];
     if (ep) renderEndpointDetail(right, ep);
@@ -1292,12 +1344,10 @@ function render() {
 
 if (typeof EventSource !== 'undefined') {
   const es = new EventSource('/api/events');
-  es.addEventListener('open', () => { document.getElementById('liveBadge').hidden = false; });
   es.addEventListener('blueprint', async () => {
     const res = await fetch('/api/blueprint');
     if (res.ok) setBlueprint(await res.json());
   });
-  es.addEventListener('error', () => { document.getElementById('liveBadge').hidden = true; });
 }
 
 fetch('/api/blueprint').then((r) => r.ok ? r.json() : null).then((bp) => setBlueprint(bp));

@@ -187,12 +187,14 @@ test('createUiServer supports empty start, drag-drop /api/load, /api/preview, /a
       uiVersion: string;
       serviceName: string | null;
     };
-    assert.deepEqual(health, { ok: true, uiVersion: '0.3.0', serviceName: null });
+    assert.deepEqual(health, { ok: true, uiVersion: '0.3.1', serviceName: null });
 
     const html = await fetch(`http://127.0.0.1:${port}/`).then((r) => r.text());
     assert.match(html, /Surveyor Forge/);
     assert.match(html, /Integration Builder/);
     assert.match(html, /SDK Map/);
+    assert.match(html, /sitepill/);
+    assert.doesNotMatch(html, /id="liveBadge"/);
     assert.match(html, /Turn Surveyor traffic into working integrations/);
     assert.match(html, /mpill/);
 
