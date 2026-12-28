@@ -14,6 +14,17 @@ export interface BuildBlueprintOptions {
   serviceName?: string;
   overrides?: BlueprintOverrides;
   inputAdapters?: InputAdapter[];
+  includeStaticAssets?: boolean;
+}
+
+const STATIC_RESOURCE_TYPES = new Set(['Script', 'Stylesheet', 'Image', 'Font', 'Media', 'Manifest', 'Other']);
+const STATIC_EXT_RE = /\.(m?js|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|eot|otf|map|mp4|webm|mp3)(\?|$)/i;
+
+function isStaticAsset(ep: { type?: string; path: string }): boolean {
+  if (ep.type === 'XHR' || ep.type === 'Fetch') return false;
+  if (ep.type && STATIC_RESOURCE_TYPES.has(ep.type)) return true;
+  if (!ep.type && STATIC_EXT_RE.test(ep.path)) return true;
+  return false;
 }
 
 function inferServiceName(hosts: HostProfile[]): string {
@@ -34,7 +45,11 @@ export function buildBlueprint(rawInput: unknown, options: BuildBlueprintOptions
   const overrides = options.overrides;
   const ignoreSet = new Set(overrides?.ignoreEndpoints ?? []);
 
-  const filteredRawEndpoints = recording.endpoints.filter((ep) => !ignoreSet.has(ep.key));
+  const nonIgnored = recording.endpoints.filter((ep) => !ignoreSet.has(ep.key));
+  const filteredRawEndpoints = options.includeStaticAssets
+    ? nonIgnored
+    : nonIgnored.filter((ep) => !isStaticAsset(ep));
+  const filteredStaticEndpoints = nonIgnored.length - filteredRawEndpoints.length;
   const endpoints = analyzeEndpoints(filteredRawEndpoints);
 
   // Apply endpoint-level overrides (rename resource/action, description, path param names/types)
@@ -174,6 +189,7 @@ export function buildBlueprint(rawInput: unknown, options: BuildBlueprintOptions
       started: recording.started,
       totalCalls: endpoints.reduce((sum, ep) => sum + ep.count, 0),
       totalEndpoints: endpoints.length,
+      ...(filteredStaticEndpoints > 0 ? { filteredStaticEndpoints } : {}),
     },
     hosts,
     auth,

@@ -287,6 +287,7 @@ export interface Blueprint {
     started?: string;
     totalCalls: number;
     totalEndpoints: number;
+    filteredStaticEndpoints?: number;
   };
   hosts: HostProfile[];
   auth: AuthRecipe;
