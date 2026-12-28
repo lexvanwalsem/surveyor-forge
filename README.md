@@ -82,17 +82,17 @@ npm link
 
 ## Workflow with Surveyor (End-to-End)
 
-1. **Record in Chrome with [Surveyor](https://github.com/lexvanwalsem/surveyor) (`0.16.0+`)**
+1. **Start Surveyor Forge Studio (1 click)**
+   - Double-click [`start-studio.cmd`](start-studio.cmd) (Windows), run `./start-studio.sh` (macOS/Linux), or simply run `surveyor-forge` (after `npm link`).
+   - It automatically opens `http://127.0.0.1:4177` (or focuses the already-running instance without crashing).
+2. **Record in Chrome with [Surveyor](https://github.com/lexvanwalsem/surveyor) (`0.17.0+`)**
    - Open your target web app, click **Surveyor → Record this tab**, and perform the actions you want (login, list, detail, update, etc.).
    - *(Optional for local replay/testing)*: enable **Include local session & custom headers (local testing only)** in Surveyor's Options panel so Surveyor Forge can also capture constant headers and test against your active session. Never commit exports containing `localSession`.
-2. **Export JSON from Surveyor**
-   - Open Surveyor's popup or full view and click **Export JSON** (saves `endpoints-YYYY-MM-DD-HH-MM-SS.json` with `schemaVersion: 1`).
-3. **Open it in Surveyor Forge Studio (visual workflow)**
-   ```sh
-   surveyor-forge ui
-   ```
-   - Open `http://127.0.0.1:4177`, drag-and-drop your exported JSON, inspect **Auth Recipe**, **Endpoints**, **Flows**, and **Warnings**, tweak **Overrides**, preview generated code in **Generate**, and run read-only smoke tests in **Verify**.
-4. **Or run via CLI**
+3. **Send directly to Studio (1 click)**
+   - Click **Send to Forge** in Surveyor's popup or full view — it pushes directly to `http://127.0.0.1:4177/api/load` and Studio updates live via SSE. (You can still drag-and-drop an exported JSON file too.)
+4. **Integrate directly from Studio or CLI**
+   - Inside Studio's **Generate & Integrate** tab: preview files, **Write directly to project folder** (with copy-ready **MCP client config** for `mcp`), **Download bundle JSON**, or **Send to Webhook / Service URL** (`blueprint`, `openapi`, or `bundle`).
+   - Or run via CLI:
    ```sh
    # Analyze into blueprint.json + BLUEPRINT.md + AUTH.md
    surveyor-forge analyze endpoints.json --out ./my-service --name myService
@@ -106,6 +106,9 @@ npm link
    surveyor-forge generate ./my-service/blueprint.json --target mcp --standalone --out ./my-mcp
    surveyor-forge generate ./my-service/blueprint.json --target openapi --out ./my-openapi
    surveyor-forge generate ./my-service/blueprint.json --target python --out ./my-python-sdk
+
+   # Push Blueprint, OpenAPI spec, or generated bundle to any HTTP endpoint / webhook
+   surveyor-forge push ./my-service/blueprint.json --to https://your-platform.example/import --format openapi
 
    # Verify live endpoints & detect API drift between recordings
    surveyor-forge verify ./my-service/blueprint.json --base-url https://api.example.com --local-session
